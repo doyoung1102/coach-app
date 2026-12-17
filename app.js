@@ -1,0 +1,489 @@
+// 코치 회원관리 PWA — 1차 버전
+// 데이터는 이 기기(localStorage)에 먼저 저장되고, 로그인하면 Supabase로 동기화돼요.
+
+const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const HELD = ['ok', 'noshow'];                    // 회차가 차감되는 상태
+const REASONS_MEMBER = ['사정', '부상', '독감', '여행', '출장'];
+const REASONS_OFF = ['우천', '눈', '한파', '코치사정', '코트보수', '휴가'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const won = n => Math.round(+n || 0).toLocaleString('ko-KR') + '원';
+const ymd = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const parseD = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const md = s => s ? `${+s.slice(5, 7)}/${+s.slice(8, 10)}` : '';
+const wdOf = s => parseD(s).getDay();
+const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+let TODAY = ymd(new Date());
+
+// ---------- 상태 ----------
+const blank = () => ({ v: 1, coach: '코치', venue: { name: '', lesson: '' }, products: [], discounts: [], members: [], slots: [], groups: [], lessons: [], payments: [], wait: [], pay: { mode: 'rate', rate: 50, hourly: 0 }, gen: [], savedAt: 0 });
+let S = load();
+let tab = 'today', filter = null, curDate = TODAY, weekBase = TODAY, undo = null;
+
+function load() { try { return { ...blank(), ...JSON.parse(localStorage.getItem('coachApp') || '{}') }; } catch (e) { return blank(); } }
+function save(silent) {
+  S.savedAt = Date.now();
+  try { localStorage.setItem('coachApp', JSON.stringify(S)); } catch (e) { }
+  if (!silent) cloudPush();
+}
+
+// ---------- 계산 ----------
+const mem = id => S.members.find(m => m.id === id);
+const grp = id => S.groups.find(g => g.id === id);
+const planOf = k => S.products.find(p => p.k === k);
+const isEnd = m => m.rest === '종료';
+const isHold = m => (m.rest || '').startsWith('보류');
+const active = m => !isEnd(m) && !isHold(m);
+function usedOf(m) {
+  return (+m.base || 0) + S.lessons.filter(l => l.mid === m.id && l.date >= (m.since || '0') && HELD.includes(l.status) && !l.pre).length;
+}
+function seqNum(m, l) { return (+m.base || 0) + S.lessons.filter(x => x !== l && x.mid === m.id && x.date >= (m.since || '0') && HELD.includes(x.status) && !x.pre && (x.date + x.time) < (l.date + l.time)).length + 1; }
+const leftOf = m => Math.max(0, (+m.total || 0) - usedOf(m));
+function paidNext(m) { return S.payments.some(p => p.mid === m.id && p.date > (m.since || '0') && p.next); }
+const needRenew = m => active(m) && (+m.total || 0) > 0 && leftOf(m) <= 1 && !paidNext(m);
+function pendingMakeups() {
+  return S.lessons.filter(l => (l.status === 'miss' || l.status === 'off') && !l.mkId && !l.mkSkip && (() => { const m = l.mid && mem(l.mid); return l.gid ? false : m && !isEnd(m); })())
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+// 그룹반 1인 회차
+function gHeld(g) { return S.lessons.filter(l => l.gid === g.id && l.status === 'ok'); }
+function pUsed(g, p) { return (+p.base || 0) + gHeld(g).filter(l => l.date >= p.since && !(p.abs || []).includes(l.date)).length + (p.mk || []).length; }
+const pLeft = (g, p) => Math.max(0, (+p.total || 4) - pUsed(g, p));
+function pPending(g, p) { const off = new Set(S.lessons.filter(l => l.gid === g.id && l.status !== 'ok' && l.status !== 'plan').map(l => l.date)); return Math.max(0, (p.abs || []).filter(d => !off.has(d)).length - (p.mk || []).length); }
+const gPeople = g => (g.people || []).filter(p => !p.out);
+
+function addDays(s, n) { const d = parseD(s); d.setDate(d.getDate() + n); return ymd(d); }
+const labelOf = l => l.mid ? (mem(l.mid)?.name || '?') : (grp(l.gid)?.name || '그룹');
+const endT = (t, dur) => { const m = +t.slice(0, 2) * 60 + +t.slice(3, 5) + (+dur || 30); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+
+// ---------- 고정 시간표 → 레슨 자동 생성 ----------
+function genMonth(ym, fromDate) {
+  const [y, m] = ym.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate();
+  let added = 0;
+  for (let d = 1; d <= last; d++) {
+    const ds = ym + '-' + String(d).padStart(2, '0');
+    if (fromDate && ds < fromDate) continue;
+    const w = new Date(y, m - 1, d).getDay();
+    for (const s of S.slots) {
+      if (s.day !== w) continue;
+      if (s.mid) { const mm = mem(s.mid); if (!mm || isEnd(mm)) continue; }
+      const dup = S.lessons.some(l => l.date === ds && l.slotId === s.id) || S.lessons.some(l => l.date === ds && l.time === s.time && (s.mid ? l.mid === s.mid : l.gid === s.gid));
+      if (dup || (s.skip || []).includes(ds)) continue;
+      S.lessons.push({ id: uid('l'), date: ds, time: s.time, dur: s.dur || 30, status: 'plan', slotId: s.id, ...(s.mid ? { mid: s.mid } : { gid: s.gid }) });
+      added++;
+    }
+  }
+  if (!S.gen.includes(ym)) S.gen.push(ym);
+  return added;
+}
+function autoGen() {
+  const d = new Date(); const cur = ymd(d).slice(0, 7);
+  const nx = new Date(d.getFullYear(), d.getMonth() + 1, 1); const next = ymd(nx).slice(0, 7);
+  let n = 0;
+  for (const ym of [cur, next]) if (!S.gen.includes(ym)) n += genMonth(ym, TODAY);
+  if (n) save();
+}
+function slotAdded(s) { for (const ym of S.gen) if (ym >= TODAY.slice(0, 7)) genMonth(ym, TODAY); }
+function slotRemoved(s) { S.lessons = S.lessons.filter(l => !(l.slotId === s.id && l.status === 'plan' && l.date >= TODAY)); }
+
+// ---------- 레슨 상태 바꾸기 ----------
+function setStatus(l, st, why) {
+  const prev = { ...l };
+  if (l.mid) {
+    const m = mem(l.mid);
+    if (HELD.includes(st) || st === 'miss' || st === 'off') { l.pre = false; l.num = seqNum(m, l); }
+    else delete l.num;
+  }
+  l.status = st;
+  if (why) l.why = why; else if (st !== 'miss' && st !== 'off') delete l.why;
+  if ((st === 'ok' || st === 'noshow') && l.ref) { const o = S.lessons.find(x => x.id === l.ref); if (o) o.mkId = l.id; }
+  return prev;
+}
+function markMany(ls, st, why) {
+  const prevs = ls.map(l => [l, setStatus(l, st, why)]);
+  save(); render();
+  toast(`${ls.length}건 ${st === 'ok' ? '진행' : why || st} 처리`, () => { for (const [l, p] of prevs) { for (const k of Object.keys(l)) delete l[k]; Object.assign(l, p); } save(); render(); });
+}
+
+// ---------- 화면 ----------
+function tiles() {
+  const today = S.lessons.filter(l => l.date === TODAY && l.status !== 'cancel');
+  const rn = S.members.filter(needRenew).length + S.groups.reduce((a, g) => a + gPeople(g).filter(p => pLeft(g, p) <= 1).length, 0);
+  const mk = pendingMakeups().length + S.groups.reduce((a, g) => a + gPeople(g).filter(p => pPending(g, p) > 0).length, 0);
+  const due = S.members.filter(m => active(m) && m.due).length;
+  const T = [['today', today.length, '오늘 레슨', ''], ['renew', rn, '재등록', 'hot'], ['makeup', mk, '보강 필요', 'hot'], ['due', due, '미결제', 'hot']];
+  $('tiles').innerHTML = T.map(([k, n, l, c]) => `<button data-filter="${k}" class="${c} ${filter === k || (!filter && k === 'today' && tab === 'today') ? 'on' : ''}"><b>${n}</b><span>${l}</span></button>`).join('');
+}
+const BADGE = { plan: ['예정', 'plan'], ok: ['진행', ''], noshow: ['노쇼·차감', 'noshow'], miss: ['회원 휴강', 'miss'], off: ['휴강', 'off'] };
+function lessonRow(l) {
+  const m = l.mid && mem(l.mid), g = l.gid && grp(l.gid);
+  const b = BADGE[l.status] || ['', ''];
+  const sub = [g ? `${gPeople(g).length}/${g.cap || 8}명` : '', l.why || '', l.kind === 'makeup' ? '보강' : '', l.memo || ''].filter(Boolean).join(' · ');
+  return `<button class="li" data-lesson="${esc(l.id)}"><span class="t">${esc(l.time)}</span><span class="nm">${esc(labelOf(l))}${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+  <span class="r">${l.num ? `<span class="n">${l.num}회차</span>` : l.code ? `<span class="n">${esc(l.code)}</span>` : ''}${m && isHold(m) ? '<span class="b hold">보류</span>' : ''}<span class="b ${b[1]}">${b[0]}</span></span></button>`;
+}
+function memberRow(m, sub) {
+  const st = isEnd(m) ? '<span class="b end">종료</span>' : isHold(m) ? '<span class="b hold">보류</span>' : needRenew(m) ? '<span class="b warn">재등록</span>' : m.due ? '<span class="b miss">미결제</span>' : '';
+  const days = [...new Set(S.slots.filter(s => s.mid === m.id).map(s => s.day))].sort().map(d => DAYS[d]).join('');
+  const t = S.slots.find(s => s.mid === m.id)?.time || '';
+  return `<button class="li" data-member="${esc(m.id)}"><span class="t">${esc(t)}</span><span class="nm">${esc(m.name)}<small>${esc(sub ?? days)}</small></span><span class="r"><span class="n">남은 ${leftOf(m)}/${esc(m.total || '-')}</span>${st}</span></button>`;
+}
+const listHtml = (arr, fn, empty) => arr.length ? `<div class="list">${arr.map(fn).join('')}</div>` : `<div class="empty">${empty}</div>`;
+
+function render() {
+  TODAY = ymd(new Date());
+  $('dateLine').textContent = `${S.venue?.name || ''} · ${new Date().getMonth() + 1}월 ${new Date().getDate()}일 ${DAYS[new Date().getDay()]}요일`;
+  document.querySelectorAll('nav.tab button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  tiles();
+  const M = $('main');
+  if (!S.members.length && !S.groups.length) { M.innerHTML = welcomeHtml(); bindInputs(); return; }
+  if (filter && filter !== 'today') { M.innerHTML = filterHtml(filter); bindInputs(); return; }
+  if (tab === 'today') M.innerHTML = todayHtml();
+  else if (tab === 'week') M.innerHTML = weekHtml();
+  else if (tab === 'members') M.innerHTML = membersHtml();
+  else M.innerHTML = moreHtml();
+  bindInputs();
+}
+function welcomeHtml() {
+  return `<h2>시작하기</h2><div class="card"><p>기존 데이터 파일(coach-seed.json)을 불러오면 회원·고정 시간표·12월 레슨이 한 번에 들어와요.</p>
+  <label for="impFile">데이터 파일 불러오기</label><input type="file" id="impFile" accept="application/json,.json">
+  <p class="meta" style="margin-top:10px">처음부터 직접 입력하려면 아래를 누르세요.</p><button class="btn" data-act="startEmpty">빈 상태로 시작</button></div>${accountHtml()}`;
+}
+function todayHtml() {
+  const ls = S.lessons.filter(l => l.date === curDate).sort((a, b) => a.time.localeCompare(b.time));
+  const plan = ls.filter(l => l.status === 'plan');
+  const lbl = curDate === TODAY ? '오늘' : `${md(curDate)} (${DAYS[wdOf(curDate)]})`;
+  return `<div class="dn"><button class="btn" data-day="-1" aria-label="이전 날">◀</button><b>${lbl}</b><button class="btn" data-day="1" aria-label="다음 날">▶</button>${curDate !== TODAY ? '<button class="btn" data-day="0">오늘</button>' : ''}</div>
+  ${listHtml(ls, lessonRow, '이날은 레슨이 없어요.')}
+  ${plan.length ? `<div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="allOk">예정 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨·코치 휴강</button></div>` : ''}
+  <div class="row" style="margin-top:8px"><button class="btn grow" data-act="addLesson">+ 레슨 추가 (보강·원포인트)</button></div>`;
+}
+function weekHtml() {
+  const b = parseD(weekBase); b.setDate(b.getDate() - ((b.getDay() + 6) % 7));
+  const days = [...Array(7)].map((_, i) => { const d = new Date(b); d.setDate(b.getDate() + i); return ymd(d); });
+  let h = `<div class="dn"><button class="btn" data-week="-1" aria-label="이전 주">◀</button><b>${md(days[0])} – ${md(days[6])}</b><button class="btn" data-week="1" aria-label="다음 주">▶</button></div>`;
+  for (const d of days) {
+    const ls = S.lessons.filter(l => l.date === d).sort((a, b) => a.time.localeCompare(b.time));
+    if (!ls.length) continue;
+    h += `<h2>${md(d)} ${DAYS[wdOf(d)]} ${d === TODAY ? '<span class="b ball">오늘</span>' : ''}<small>${ls.length}건</small></h2>${listHtml(ls, lessonRow, '')}`;
+  }
+  return h + `<div class="row" style="margin-top:12px"><button class="btn grow" data-act="genNext">다음 달 레슨 만들기</button></div>`;
+}
+let q = '';
+function membersHtml() {
+  const f = S.members.filter(m => !q || m.name.includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  const A = f.filter(active), H = f.filter(isHold), E = f.filter(isEnd);
+  const pp = A.reduce((s, m) => s + m.name.split(',').length, 0), gp = S.groups.reduce((s, g) => s + gPeople(g).length, 0);
+  return `<div class="row" style="margin-top:12px"><input id="q" class="grow" placeholder="이름 검색" value="${esc(q)}" aria-label="이름 검색"><button class="btn pri" data-act="addMember">+ 회원</button></div>
+  <p class="meta" style="margin:8px 2px 0">개인 <b>${A.length}팀 · ${pp}명</b> · 그룹반 <b>${gp}명</b> · 합계 <b>${pp + gp}명</b></p>
+  ${S.groups.length ? `<h2>그룹반 <small>50분</small></h2>` + listHtml(S.groups, g => `<button class="li" data-group="${esc(g.id)}"><span class="t">${esc(g.time)}</span><span class="nm">${esc(g.name)} ${DAYS[g.day]}<small>${gPeople(g).length}/${g.cap || 8}명</small></span><span class="r">${gPeople(g).filter(p => pLeft(g, p) <= 1).length ? '<span class="b warn">재등록</span>' : ''}${gPeople(g).filter(p => pPending(g, p) > 0).length >= 2 ? '<span class="b">보강 가능</span>' : ''}</span></button>`, '') : ''}
+  <h2>활동 <small>${A.length}팀</small></h2>${listHtml(A, m => memberRow(m), '회원이 없어요.')}
+  ${H.length ? `<h2>보류 <small>${H.length}</small></h2>` + listHtml(H, m => memberRow(m, m.rest), '') : ''}
+  ${E.length ? `<h2>종료 <small>${E.length}</small></h2>` + listHtml(E, m => memberRow(m), '') : ''}`;
+}
+function filterHtml(f) {
+  const back = `<div class="row" style="margin-top:12px"><button class="btn" data-filter="">← 돌아가기</button></div>`;
+  if (f === 'renew') {
+    const ms = S.members.filter(needRenew);
+    const gs = S.groups.flatMap(g => gPeople(g).filter(p => pLeft(g, p) <= 1).map(p => ({ g, p })));
+    return back + `<h2>재등록 필요 <small>남은 1회 이하 · 다음 결제 전</small></h2>${listHtml(ms, m => memberRow(m), '개인 레슨은 없어요 👍')}
+    ${gs.length ? `<h2>그룹반</h2>` + listHtml(gs, ({ g, p }) => `<button class="li" data-group="${esc(g.id)}"><span class="t">${esc(g.time)}</span><span class="nm">${esc(p.name)}<small>${esc(g.name)} ${DAYS[g.day]}</small></span><span class="r"><span class="n">남은 ${pLeft(g, p)}/4</span></span></button>`, '') : ''}`;
+  }
+  if (f === 'makeup') {
+    const ls = pendingMakeups();
+    const gs = S.groups.filter(g => gPeople(g).some(p => pPending(g, p) > 0));
+    return back + `<h2>보강 필요 <small>휴강 후 아직 보강을 안 잡은 회차</small></h2>${listHtml(ls, l => `<button class="li" data-lesson="${esc(l.id)}"><span class="t">${md(l.date)}</span><span class="nm">${esc(labelOf(l))}<small>${l.num ? l.num + '회차 · ' : ''}${esc(l.why || '')}</small></span><span class="r"><span class="b ball">보강 잡기</span></span></button>`, '보강할 레슨이 없어요 👍')}
+    ${gs.length ? `<h2>그룹반 <small>결석자 2명 이상일 때만</small></h2>` + listHtml(gs, g => { const pd = gPeople(g).filter(p => pPending(g, p) > 0); return `<button class="li" data-group="${esc(g.id)}"><span class="t">${esc(g.time)}</span><span class="nm">${esc(g.name)} ${DAYS[g.day]}<small>${pd.map(p => esc(p.name)).join(', ')}</small></span><span class="r">${pd.length >= 2 ? '<span class="b">보강 가능</span>' : '<span class="b plan">1명 대기</span>'}</span></button>`; }, '') : ''}`;
+  }
+  if (f === 'due') return back + `<h2>미결제</h2>${listHtml(S.members.filter(m => active(m) && m.due), m => memberRow(m), '미결제 회원이 없어요 👍')}`;
+  return '';
+}
+let moreMonth = 0;
+function moreHtml() {
+  const d = new Date(new Date().getFullYear(), new Date().getMonth() + moreMonth, 1), ym = ymd(d).slice(0, 7);
+  const pays = S.payments.filter(p => p.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
+  const tot = pays.reduce((a, p) => a + (+p.amt || 0), 0);
+  const held = S.lessons.filter(l => l.date.startsWith(ym) && l.date <= TODAY && HELD.includes(l.status));
+  const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
+  const P = S.pay;
+  const est = P.mode === 'rate' ? tot * (+P.rate || 0) / 100 : mins / 60 * (+P.hourly || 0);
+  let h = `<h2>레슨비 · 정산</h2><div class="card"><div class="dn" style="margin:0 0 8px"><button class="btn" data-mm="-1" aria-label="이전 달">◀</button><b>${d.getFullYear()}년 ${d.getMonth() + 1}월</b><button class="btn" data-mm="1" aria-label="다음 달">▶</button></div>
+  <div class="g2"><div class="calc">결제 ${pays.length}건<b>${won(tot)}</b></div><div class="calc">진행 ${held.length}회<b>${(mins / 60).toFixed(1)}시간</b></div></div>
+  <label for="payMode">정산 방식</label><div class="row"><select id="payMode" class="grow"><option value="rate" ${P.mode === 'rate' ? 'selected' : ''}>비율제 (결제액 %)</option><option value="hour" ${P.mode === 'hour' ? 'selected' : ''}>시급제 (시간 × 시급)</option></select><input id="payVal" style="max-width:120px" inputmode="numeric" value="${esc(P.mode === 'rate' ? P.rate : P.hourly)}" aria-label="정산 값"></div>
+  <div class="calc" style="margin-top:8px">예상 내 수입<b>${won(est)}</b></div>
+  ${pays.length ? `<table class="tbl" style="margin-top:8px">${pays.map(p => `<tr><td>${md(p.date)}</td><td>${esc(mem(p.mid)?.name || p.name || '')}</td><td class="meta">${esc(planOf(p.plan)?.n || '')}${p.disc ? ' · ' + esc(p.disc) : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table>` : ''}</div>`;
+  h += `<h2>상품 · 가격</h2><div class="card">${S.products.map((p, i) => `<div class="row" style="margin-top:6px"><input data-prod="${i}" data-f="n" value="${esc(p.n)}" class="grow" aria-label="상품명"><input data-prod="${i}" data-f="f" value="${esc(p.f)}" inputmode="numeric" style="max-width:110px" aria-label="가격"></div>`).join('')}
+  <div class="row" style="margin-top:8px"><button class="btn" data-act="addProduct">+ 상품</button></div></div>`;
+  h += `<h2>할인 <small>없으면 비워두세요</small></h2><div class="card">${(S.discounts || []).map((x, i) => `<div class="row" style="margin-top:6px"><input data-disc="${i}" data-f="n" value="${esc(x.n)}" class="grow" aria-label="할인 이름"><input data-disc="${i}" data-f="v" value="${esc(x.v)}" inputmode="numeric" style="max-width:80px" aria-label="할인 %"><span class="meta">%</span><button class="btn dan" data-act="delDisc" data-i="${i}" aria-label="삭제">✕</button></div>`).join('') || '<p class="meta">할인하지 않으면 그대로 두세요.</p>'}
+  <div class="row" style="margin-top:8px"><button class="btn" data-act="addDisc">+ 할인</button></div></div>`;
+  h += `<h2>테니스장 정보</h2><div class="card"><label for="vName">이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"></div>`;
+  h += `<h2>데이터</h2><div class="card"><div class="row"><button class="btn grow" data-act="export">백업 파일 받기</button></div>
+  <label for="impFile">백업/초기 데이터 불러오기</label><input type="file" id="impFile" accept="application/json,.json"><p class="meta">불러오면 이 기기의 지금 데이터를 덮어써요.</p></div>`;
+  h += accountHtml();
+  return h;
+}
+
+// ---------- 시트(바텀시트) ----------
+function openSheet(title, html) { $('shTitle').textContent = title; $('shBody').innerHTML = html; $('sheet').classList.add('open'); bindInputs(); }
+function closeSheet() { $('sheet').classList.remove('open'); }
+
+function openLesson(id) {
+  const l = S.lessons.find(x => x.id === id); if (!l) return;
+  if (l.gid) return openGroupLesson(l);
+  const m = mem(l.mid);
+  const nextN = seqNum(m, l);
+  const h = `<p class="meta">${md(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}–${endT(l.time, l.dur)} · ${l.num ? l.num + '회차' : '다음 ' + nextN + '회차'} · 남은 ${leftOf(m)}/${m.total}</p>
+  <div class="act"><button class="btn pri" data-ls="ok">진행</button><button class="btn" data-ls="noshow">노쇼 (차감)</button></div>
+  <label>회원 사정 휴강 (보강 대상)</label><div class="chips">${REASONS_MEMBER.map(r => `<button data-lsr="miss" data-why="${r}">${r}</button>`).join('')}</div>
+  <label>날씨·코치 휴강 (차감 없음)</label><div class="chips">${REASONS_OFF.map(r => `<button data-lsr="off" data-why="${r}">${r}</button>`).join('')}</div>
+  ${l.status !== 'plan' ? '<div class="row" style="margin-top:10px"><button class="btn" data-ls="plan">예정으로 되돌리기</button></div>' : ''}
+  ${(l.status === 'miss' || l.status === 'off') ? `<h2>보강</h2>${l.mkId ? `<p class="meta">보강 잡힘: ${(() => { const x = S.lessons.find(y => y.id === l.mkId); return x ? md(x.date) + ' ' + x.time : ''; })()}</p>` : `<div class="g2"><div><label for="mkDate">날짜</label><input type="date" id="mkDate" value="${addDays(TODAY, 1)}"></div><div><label for="mkTime">시간</label><input type="time" id="mkTime" step="1800" value="${esc(l.time)}"></div></div><div class="row" style="margin-top:8px"><button class="btn ball grow" data-act="makeMk" data-id="${esc(l.id)}">보강 잡기</button><button class="btn" data-act="skipMk" data-id="${esc(l.id)}">보강 안 함</button></div>`}` : ''}
+  <h2>시간 변경</h2><div class="g2"><div><label for="mvDate">날짜</label><input type="date" id="mvDate" value="${esc(l.date)}"></div><div><label for="mvTime">시간</label><input type="time" id="mvTime" step="1800" value="${esc(l.time)}"></div></div>
+  <div class="row" style="margin-top:8px"><button class="btn grow" data-act="moveL" data-id="${esc(l.id)}">이 레슨만 옮기기</button><button class="btn dan" data-act="delL" data-id="${esc(l.id)}">레슨 삭제</button></div>
+  <label for="lMemo">메모</label><input id="lMemo" value="${esc(l.memo || '')}" data-lmemo="${esc(l.id)}">
+  <div class="row" style="margin-top:12px"><button class="btn grow" data-member="${esc(m.id)}">회원 정보</button><button class="btn grow" data-act="msgFor" data-id="${esc(l.id)}">메시지</button></div>`;
+  openSheet(`${m.name}`, h); $('shBody').dataset.lesson = l.id;
+}
+function openGroupLesson(l) {
+  const g = grp(l.gid);
+  const h = `<p class="meta">${md(l.date)} ${esc(l.time)}–${endT(l.time, l.dur)} · 8:1 · ${gPeople(g).length}/${g.cap}명 · 상태: ${BADGE[l.status]?.[0] || ''}</p>
+  <label>결석한 사람을 눌러주세요</label><div class="chips">${gPeople(g).map((p, i) => `<button data-gabs="${i}" class="${(p.abs || []).includes(l.date) ? 'on' : ''}">${esc(p.name)}</button>`).join('')}</div>
+  <div class="act" style="margin-top:12px"><button class="btn pri" data-ls="ok">수업 진행</button><button class="btn" data-ls="plan">예정</button></div>
+  <label>휴강 (전체)</label><div class="chips">${REASONS_OFF.map(r => `<button data-lsr="off" data-why="${r}">${r}</button>`).join('')}</div>
+  <div class="row" style="margin-top:12px"><button class="btn grow" data-group="${esc(g.id)}">반 관리</button></div>`;
+  openSheet(`${g.name} ${DAYS[g.day]} ${g.time}`, h); $('shBody').dataset.lesson = l.id;
+}
+function openMember(id) {
+  const m = id ? mem(id) : null;
+  const sl = m ? S.slots.filter(s => s.mid === m.id) : [];
+  const pays = m ? S.payments.filter(p => p.mid === m.id).sort((a, b) => b.date.localeCompare(a.date)) : [];
+  const h = `${m ? `<div class="calc">남은 레슨<b>${leftOf(m)} / ${m.total}회</b><span class="meta">${esc(planOf(m.plan)?.n || '상품 미지정')} · ${m.since ? md(m.since) + '부터 집계' : ''}</span></div>` : ''}
+  <label for="fName">이름</label><input id="fName" value="${esc(m?.name || '')}">
+  <div class="g2"><div><label for="fType">형태</label><select id="fType">${['1:1', '2:1'].map(t => `<option ${m?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+  <div><label for="fRest">상태</label><select id="fRest">${['', '보류 · 부상', '보류 · 여행', '보류 · 기타', '종료'].map(r => `<option value="${r}" ${(m?.rest || '') === r ? 'selected' : ''}>${r || '활동 중'}</option>`).join('')}</select></div></div>
+  <div class="g2"><div><label for="fPhone">연락처</label><input id="fPhone" inputmode="tel" value="${esc(m?.phone || '')}"></div>
+  <div><label for="fPlan">등록 상품</label><select id="fPlan">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m?.plan === p.k ? 'selected' : ''}>${esc(p.n)}</option>`).join('')}</select></div></div>
+  ${m ? `<div class="g2"><div><label for="fBase">이번 등록분 진행(조정)</label><input id="fBase" inputmode="numeric" value="${usedOf(m)}"></div><div><label for="fTotal">등록 횟수</label><input id="fTotal" inputmode="numeric" value="${esc(m.total)}"></div></div>` : ''}
+  <label for="fMemo">메모</label><input id="fMemo" value="${esc(m?.memo || '')}">
+  <div class="row" style="margin-top:12px"><button class="btn pri grow" data-act="saveMember" data-id="${esc(m?.id || '')}">저장</button></div>
+  ${m ? `<h2>고정 시간</h2>${sl.length ? `<div class="chips">${sl.map(s => `<button data-act="delSlot" data-id="${esc(s.id)}" aria-label="${DAYS[s.day]} ${s.time} 삭제">${DAYS[s.day]} ${esc(s.time)} ✕</button>`).join('')}</div>` : '<p class="meta">고정 시간이 없어요.</p>'}
+  <div class="row" style="margin-top:8px"><select id="slDay" style="max-width:90px" aria-label="요일">${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}">${DAYS[d]}</option>`).join('')}</select><input type="time" id="slTime" step="1800" value="19:00" style="max-width:130px" aria-label="시간"><button class="btn" data-act="addSlot" data-id="${esc(m.id)}">+ 추가</button></div>
+  <p class="meta">고정 시간을 넣으면 매달 레슨이 자동으로 생겨요. 지우면 오늘 이후 예정 레슨이 빠져요.</p>
+  <h2>재등록 · 결제</h2><div class="row"><select id="rPlan" class="grow" aria-label="상품">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m.plan === p.k ? 'selected' : ''}>${esc(p.n)} ${won(p.f)}</option>`).join('')}</select></div>
+  ${(S.discounts || []).length ? `<div class="chips" style="margin-top:6px">${S.discounts.map((x, i) => `<button data-rdisc="${i}">${esc(x.n)} ${x.v}%</button>`).join('')}</div>` : ''}
+  <div class="row" style="margin-top:6px"><select id="rHow" style="max-width:110px" aria-label="결제 방법"><option>카드</option><option>입금</option></select><button class="btn ball grow" data-act="renew" data-id="${esc(m.id)}">결제 · 새 등록분 시작</button></div>
+  <div class="row" style="margin-top:6px"><button class="btn" data-act="payNext" data-id="${esc(m.id)}">다음 등록분 미리 결제</button><button class="btn" data-act="toggleDue" data-id="${esc(m.id)}">${m.due ? '미결제 해제' : '결제예정 표시'}</button></div>
+  ${pays.length ? `<table class="tbl" style="margin-top:8px">${pays.slice(0, 6).map(p => `<tr><td>${md(p.date)}</td><td>${esc(p.how || '')}${p.next ? ' · 선결제' : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table>` : ''}
+  <h2>레슨 노트</h2>${(m.notes || []).slice().reverse().map(n => `<div class="meta" style="border-top:1px solid var(--line);padding:6px 0"><b>${md(n.d)}</b> ${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` · <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}</div>`).join('') || '<p class="meta">오늘 배운 것·숙제를 남겨두세요.</p>'}
+  <input id="nTxt" placeholder="노트" style="margin-top:6px"><input id="nVid" placeholder="영상 링크 (https://, 선택)" inputmode="url" style="margin-top:6px">
+  <div class="row" style="margin-top:6px"><button class="btn grow" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button><button class="btn ball" data-act="memberCard" data-id="${esc(m.id)}">회원에게 보낼 문구</button></div>
+  <div class="row" style="margin-top:18px"><button class="btn dan" data-act="delMember" data-id="${esc(m.id)}">회원 삭제</button></div>` : ''}`;
+  openSheet(m ? m.name : '회원 추가', h);
+}
+function openGroup(id) {
+  const g = grp(id);
+  const pend = gPeople(g).filter(p => pPending(g, p) > 0);
+  const h = `<p class="meta">${DAYS[g.day]} ${g.time} · 50분 · ${gPeople(g).length}/${g.cap}명 · 3인 이상 개설</p>
+  <div class="calc">보강은 결석자 2명 이상일 때만 · ${pend.length >= 2 ? '✅ 보강 가능: ' + pend.map(p => esc(p.name)).join(', ') : pend.length ? `대기 1명 (${esc(pend[0].name)})` : '대기 없음'}</div>
+  ${gPeople(g).map(p => { const i = g.people.indexOf(p); return `<div class="row" style="border-top:1px solid var(--line);padding:8px 0"><b class="grow">${esc(p.name)} <span class="n">남은 ${pLeft(g, p)}/${p.total || 4}</span>${pPending(g, p) ? ` <span class="b miss">보강 ${pPending(g, p)}</span>` : ''}</b>${pPending(g, p) ? `<button class="btn" data-act="gMk" data-g="${esc(g.id)}" data-i="${i}">보강함</button>` : ''}<button class="btn" data-act="gRenew" data-g="${esc(g.id)}" data-i="${i}">재등록</button><button class="btn dan" data-act="gOut" data-g="${esc(g.id)}" data-i="${i}" aria-label="빼기">✕</button></div>`; }).join('')}
+  <div class="row" style="margin-top:8px"><input id="gAdd" class="grow" placeholder="새 반원 이름"><button class="btn pri" data-act="gAdd" data-g="${esc(g.id)}">추가</button></div>`;
+  openSheet(`${g.name} ${DAYS[g.day]} ${g.time}`, h);
+}
+function openAddLesson() {
+  const opts = S.members.filter(active).sort((a, b) => a.name.localeCompare(b.name, 'ko')).map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+  openSheet('레슨 추가', `<label for="alM">회원</label><select id="alM">${opts}</select>
+  <div class="g2"><div><label for="alD">날짜</label><input type="date" id="alD" value="${esc(curDate)}"></div><div><label for="alT">시간</label><input type="time" id="alT" step="1800" value="19:00"></div></div>
+  <label for="alK">종류</label><select id="alK"><option value="makeup">보강</option><option value="extra">추가 레슨</option></select>
+  <div class="row" style="margin-top:12px"><button class="btn pri grow" data-act="saveAdd">추가</button></div>`);
+}
+function msgText(kind, m, l) {
+  const c = S.coach || '코치', nm = m?.name || '회원';
+  const when = l ? `${md(l.date)}(${DAYS[wdOf(l.date)]}) ${l.time}` : '';
+  return {
+    remind: `${nm}님, ${when} 레슨 잊지 마세요 🎾 (남은 ${m ? leftOf(m) : '-'}회)`,
+    rain: `${nm}님, ${when} 레슨은 날씨로 휴강하고 보강으로 진행할게요. 편하신 날짜 알려주세요!`,
+    makeup: `${nm}님, 지난번 빠진 레슨 보강 일정 잡아드리려고요. 가능하신 날짜·시간 알려주세요 🙂`,
+    renew: `${nm}님 안녕하세요, ${c}입니다 🎾 이번 등록분이 ${m ? leftOf(m) : '-'}회 남았어요. 다음 달도 같은 시간으로 이어가실지 알려주세요!`
+  }[kind];
+}
+function memberCard(m) {
+  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const notes = (m.notes || []).slice(-3).reverse();
+  return [`🎾 ${m.name}님 레슨 현황 (${S.coach || ''})`, `· 남은 레슨: ${leftOf(m)}/${m.total}회`, next[0] ? `· 다음 레슨: ${md(next[0].date)}(${DAYS[wdOf(next[0].date)]}) ${next[0].time}` : '', ...notes.map(n => `· ${md(n.d)} ${n.t}${n.v ? ' ' + n.v : ''}`), '휴강·보강은 편하게 답장 주세요!'].filter(Boolean).join('\n');
+}
+function showText(title, txt) {
+  openSheet(title, `<textarea id="msgTxt">${esc(txt)}</textarea><div class="row" style="margin-top:8px"><button class="btn ball grow" data-act="copyMsg">복사</button>${navigator.share ? '<button class="btn" data-act="shareMsg">공유</button>' : ''}</div>`);
+}
+
+// ---------- 이벤트 ----------
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) { if (e.target === $('sheet')) closeSheet(); return; }
+  const d = b.dataset;
+  if ('close' in d) return closeSheet();
+  if (d.tab) { tab = d.tab; filter = null; closeSheet(); window.scrollTo(0, 0); return render(); }
+  if (d.filter !== undefined) { filter = d.filter || null; if (filter === 'today') { tab = 'today'; curDate = TODAY; filter = null; } return render(); }
+  if (d.day) { curDate = d.day === '0' ? TODAY : addDays(curDate, +d.day); return render(); }
+  if (d.week) { weekBase = addDays(weekBase, 7 * +d.week); return render(); }
+  if (d.mm) { moreMonth += +d.mm; return render(); }
+  if (d.lesson) return openLesson(d.lesson);
+  if (d.member) return openMember(d.member);
+  if (d.group) return openGroup(d.group);
+  if (d.ls || d.lsr) {
+    const l = S.lessons.find(x => x.id === $('shBody').dataset.lesson); if (!l) return;
+    const prev = setStatus(l, d.ls || d.lsr, d.why);
+    save(); closeSheet(); render();
+    return toast(`${labelOf(l)} ${BADGE[l.status][0]}${l.num ? ' · ' + l.num + '회차' : ''}`, () => { for (const k of Object.keys(l)) delete l[k]; Object.assign(l, prev); save(); render(); });
+  }
+  if (d.gabs !== undefined) {
+    const l = S.lessons.find(x => x.id === $('shBody').dataset.lesson), g = grp(l.gid), p = gPeople(g)[+d.gabs];
+    p.abs = p.abs || []; p.abs = p.abs.includes(l.date) ? p.abs.filter(x => x !== l.date) : [...p.abs, l.date];
+    b.classList.toggle('on'); return save();
+  }
+  if (d.rdisc !== undefined || d.pick) { b.classList.toggle('on'); return; }
+  const a = d.act; if (!a) return;
+  const lid = d.id && S.lessons.find(x => x.id === d.id);
+  switch (a) {
+    case 'startEmpty': S = { ...blank(), products: defaultProducts(), venue: { name: '내 테니스장', lesson: '' } }; save(); return render();
+    case 'allOk': return markMany(S.lessons.filter(l => l.date === curDate && l.status === 'plan'), 'ok');
+    case 'rainMenu': {
+      const ls = S.lessons.filter(l => l.date === curDate && l.status === 'plan').sort((x, y) => x.time.localeCompare(y.time));
+      return openSheet('날씨·코치 휴강', `<label>휴강할 레슨</label><div class="chips">${ls.map(l => `<button data-pick="${esc(l.id)}" class="on">${esc(l.time)} ${esc(labelOf(l))}</button>`).join('')}</div>
+      <label>사유</label><div class="chips">${REASONS_OFF.map(r => `<button data-act="rainDo" data-why="${r}">${r}로 휴강</button>`).join('')}</div>`);
+    }
+    case 'rainDo': { const ids = [...document.querySelectorAll('[data-pick].on')].map(x => x.dataset.pick); closeSheet(); return markMany(S.lessons.filter(l => ids.includes(l.id)), 'off', d.why); }
+    case 'addLesson': return openAddLesson();
+    case 'saveAdd': {
+      const m = mem($('alM').value), date = $('alD').value, time = $('alT').value; if (!m || !date || !time) return;
+      const ref = $('alK').value === 'makeup' ? pendingMakeups().find(x => x.mid === m.id) : null;
+      const l = { id: uid('l'), mid: m.id, date, time, dur: 30, status: 'plan', kind: $('alK').value === 'makeup' ? 'makeup' : 'extra' };
+      if (ref) { l.ref = ref.id; ref.mkId = l.id; }
+      S.lessons.push(l); save(); closeSheet(); curDate = date; render(); return toast(`${m.name} ${md(date)} ${time} 추가${ref ? ' (보강 연결)' : ''}`);
+    }
+    case 'makeMk': {
+      const date = $('mkDate').value, time = $('mkTime').value; if (!date || !time) return;
+      const nl = { id: uid('l'), mid: lid.mid, date, time, dur: lid.dur || 30, status: 'plan', kind: 'makeup', ref: lid.id };
+      S.lessons.push(nl); lid.mkId = nl.id; save(); closeSheet(); render(); return toast(`보강 ${md(date)} ${time} 잡았어요`);
+    }
+    case 'skipMk': lid.mkSkip = true; save(); closeSheet(); render(); return toast('보강 목록에서 뺐어요');
+    case 'moveL': { const date = $('mvDate').value, time = $('mvTime').value; if (!date || !time) return; const prev = { date: lid.date, time: lid.time }; Object.assign(lid, { date, time, moved: prev }); save(); closeSheet(); render(); return toast(`${md(prev.date)} ${prev.time} → ${md(date)} ${time}`); }
+    case 'delL': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; } const i = S.lessons.indexOf(lid); S.lessons.splice(i, 1); if (lid.slotId) { const s = S.slots.find(x => x.id === lid.slotId); if (s) s.skip = [...(s.skip || []), lid.date]; } save(); closeSheet(); render(); return toast('레슨을 지웠어요', () => { S.lessons.splice(i, 0, lid); save(); render(); }); }
+    case 'msgFor': { const m = mem(lid.mid); return showText('메시지', msgText(lid.status === 'off' ? 'rain' : lid.status === 'miss' ? 'makeup' : 'remind', m, lid)); }
+    case 'addMember': return openMember(null);
+    case 'saveMember': {
+      const name = $('fName').value.trim(); if (!name) return $('fName').focus();
+      let m = d.id ? mem(d.id) : null; const plan = $('fPlan').value;
+      if (!m) { m = { id: uid('m'), base: 0, since: TODAY, notes: [], total: planOf(plan)?.c || 4 }; S.members.push(m); }
+      Object.assign(m, { name, type: $('fType').value, rest: $('fRest').value, phone: $('fPhone').value.trim(), memo: $('fMemo').value.trim(), plan });
+      if ($('fTotal')) m.total = +$('fTotal').value || m.total;
+      if ($('fBase')) { const want = +$('fBase').value || 0, cur = usedOf(m); if (want !== cur) m.base = (+m.base || 0) + (want - cur); }
+      if (isEnd(m)) S.lessons = S.lessons.filter(l => !(l.mid === m.id && l.status === 'plan' && l.date > TODAY));
+      save(); render(); openMember(m.id); return toast('저장했어요');
+    }
+    case 'addSlot': { const s = { id: uid('s'), mid: d.id, day: +$('slDay').value, time: $('slTime').value, dur: 30 }; if (!s.time) return; S.slots.push(s); slotAdded(s); save(); render(); openMember(d.id); return toast(`${DAYS[s.day]} ${s.time} 고정 추가 · 레슨 자동 생성`); }
+    case 'delSlot': { const s = S.slots.find(x => x.id === d.id); if (!d.sure) { b.dataset.sure = 1; b.textContent = '삭제?'; return; } S.slots = S.slots.filter(x => x !== s); slotRemoved(s); save(); render(); openMember(s.mid); return toast('고정 시간을 지웠어요'); }
+    case 'renew': {
+      const m = mem(d.id), p = planOf($('rPlan').value); if (!p) return;
+      const ds = [...document.querySelectorAll('[data-rdisc].on')].map(x => S.discounts[+x.dataset.rdisc]);
+      const amt = Math.round(ds.reduce((v, x) => v - p.f * (+x.v || 0) / 100, +p.f || 0));
+      const prev = JSON.parse(JSON.stringify(m)), prevL = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY).map(l => [l, l.pre]);
+      // 오늘 이미 진행한 레슨은 이전 등록분으로 처리
+      S.lessons.filter(l => l.mid === m.id && l.date === TODAY && HELD.includes(l.status)).forEach(l => l.pre = true);
+      Object.assign(m, { plan: p.k, total: p.c, base: 0, since: TODAY, due: false });
+      const pay = { id: uid('p'), mid: m.id, date: TODAY, how: $('rHow').value, plan: p.k, amt, disc: ds.map(x => x.n).join('+') };
+      S.payments.push(pay); save(); render(); openMember(m.id);
+      return toast(`${m.name} ${p.n} 시작 · ${won(amt)}`, () => { Object.assign(m, prev); prevL.forEach(([l, v]) => l.pre = v); S.payments = S.payments.filter(x => x !== pay); save(); render(); });
+    }
+    case 'payNext': { const m = mem(d.id), p = planOf(m.plan); S.payments.push({ id: uid('p'), mid: m.id, date: TODAY, how: '선결제', plan: m.plan, amt: p?.f || 0, next: true }); m.due = false; save(); render(); openMember(m.id); return toast('다음 등록분 결제를 기록했어요'); }
+    case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
+    case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (!t && !v) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
+    case 'memberCard': return showText('회원에게 보낼 문구', memberCard(mem(d.id)));
+    case 'delMember': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; } const m = mem(d.id); S.members = S.members.filter(x => x !== m); S.slots = S.slots.filter(s => s.mid !== m.id); S.lessons = S.lessons.filter(l => !(l.mid === m.id && l.status === 'plan')); save(); closeSheet(); render(); return toast(`${m.name}님을 삭제했어요`); }
+    case 'gMk': { const g = grp(d.g), p = g.people[+d.i]; const pend = gPeople(g).filter(x => pPending(g, x) > 0); if (pend.length < 2 && !d.sure) { b.dataset.sure = 1; b.textContent = '1명뿐 · 그래도 기록'; return; } p.mk = [...(p.mk || []), TODAY]; save(); render(); return openGroup(g.id); }
+    case 'gRenew': { const g = grp(d.g), p = g.people[+d.i]; Object.assign(p, { base: 0, since: TODAY, abs: [], mk: [] }); save(); render(); openGroup(g.id); return toast(`${p.name}님 새 4회 시작`); }
+    case 'gOut': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '빼기'; return; } const g = grp(d.g); g.people[+d.i].out = true; save(); render(); return openGroup(g.id); }
+    case 'gAdd': { const g = grp(d.g), n = $('gAdd').value.trim(); if (!n) return; g.people.push({ name: n, base: 0, since: TODAY, total: 4, abs: [], mk: [] }); save(); render(); return openGroup(g.id); }
+    case 'genNext': { const nx = new Date(); nx.setMonth(nx.getMonth() + 1, 1); const ym = ymd(nx).slice(0, 7); const n = genMonth(ym); save(); render(); return toast(`${+ym.slice(5)}월 레슨 ${n}건 생성`); }
+    case 'addProduct': S.products.push({ k: uid('p'), n: '새 상품', type: 'single', c: 1, f: 0, min: 30, on: true }); save(); return render();
+    case 'addDisc': S.discounts = [...(S.discounts || []), { n: '신규 할인', v: 10 }]; save(); return render();
+    case 'delDisc': S.discounts.splice(+d.i, 1); save(); return render();
+    case 'export': { const blob = new Blob([JSON.stringify(S)], { type: 'application/json' }); const u = URL.createObjectURL(blob); const x = document.createElement('a'); x.href = u; x.download = `coach-backup-${TODAY}.json`; x.click(); setTimeout(() => URL.revokeObjectURL(u), 1000); return; }
+    case 'copyMsg': try { await navigator.clipboard.writeText($('msgTxt').value); toast('복사했어요'); } catch (e2) { $('msgTxt').select(); toast('길게 눌러 복사해주세요'); } return;
+    case 'shareMsg': try { await navigator.share({ text: $('msgTxt').value }); } catch (e2) { } return;
+    case 'login': return doAuth('in');
+    case 'signup': return doAuth('up');
+    case 'logout': await sb?.auth.signOut(); user = null; render(); return toast('로그아웃했어요');
+  }
+});
+function bindInputs() {
+  const qi = $('q'); if (qi) qi.oninput = () => { q = qi.value.trim(); const pos = qi.selectionStart; render(); const n = $('q'); n.focus(); n.setSelectionRange(pos, pos); };
+  const f = $('impFile'); if (f) f.onchange = () => importFile(f.files[0]);
+  const pm = $('payMode'), pv = $('payVal');
+  if (pm) pm.onchange = () => { S.pay.mode = pm.value; save(); render(); };
+  if (pv) pv.onchange = () => { const v = +pv.value.replace(/[^\d.]/g, '') || 0; if (S.pay.mode === 'rate') S.pay.rate = v; else S.pay.hourly = v; save(); render(); };
+  document.querySelectorAll('[data-prod]').forEach(i => i.onchange = () => { const p = S.products[+i.dataset.prod]; p[i.dataset.f] = i.dataset.f === 'f' ? (+i.value.replace(/\D/g, '') || 0) : i.value; save(); });
+  document.querySelectorAll('[data-disc]').forEach(i => i.onchange = () => { const x = S.discounts[+i.dataset.disc]; x[i.dataset.f] = i.dataset.f === 'v' ? (+i.value.replace(/[^\d.]/g, '') || 0) : i.value; save(); });
+  for (const [id, fn] of [['vName', v => S.venue.name = v], ['vLesson', v => S.venue.lesson = v], ['coachName', v => S.coach = v]]) { const el = $(id); if (el) el.onchange = () => { fn(el.value.trim()); save(); render(); }; }
+  const lm = document.querySelector('[data-lmemo]'); if (lm) lm.onchange = () => { const l = S.lessons.find(x => x.id === lm.dataset.lmemo); l.memo = lm.value.trim(); save(); render(); };
+}
+function importFile(file) {
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = () => { try { const d = JSON.parse(r.result); if (!Array.isArray(d.members)) throw 0; S = { ...blank(), ...d, savedAt: Date.now() }; autoGen(); save(); render(); toast(`불러왔어요 · 회원 ${S.members.length}명`); } catch (e) { toast('파일을 읽지 못했어요'); } };
+  r.readAsText(file);
+}
+function defaultProducts() {
+  return [['평일 1:1 · 4회', 4, 200000], ['평일 1:1 · 8회', 8, 350000], ['평일 2:1 · 4회', 4, 280000], ['평일 2:1 · 8회', 8, 500000]].map(([n, c, f], i) => ({ k: 'p' + i, n, type: 'regular', c, f, min: 30, on: true }));
+}
+function toast(msg, fn) { $('toastMsg').textContent = msg; undo = fn; $('toastUndo').hidden = !fn; $('toast').classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => $('toast').classList.remove('show'), 5000); }
+$('toastUndo').onclick = () => { if (undo) undo(); undo = null; $('toast').classList.remove('show'); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+
+// ---------- 로그인 · 클라우드 동기화 (Supabase) ----------
+let sb = null, user = null, pushT = null;
+function accountHtml() {
+  if (!window.APP_CONFIG?.SUPABASE_URL) return '';
+  return `<h2>계정 · 동기화</h2><div class="card">${user ? `<p>${esc(user.email)} 로그인됨 · 폰과 PC에서 같은 데이터를 봐요.</p><button class="btn" data-act="logout">로그아웃</button>`
+    : `<p class="meta">로그인하면 데이터가 클라우드에 저장돼서 폰을 바꿔도 그대로예요.</p><label for="aEmail">이메일</label><input id="aEmail" type="email" autocomplete="email"><label for="aPw">비밀번호 (6자 이상)</label><input id="aPw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="login">로그인</button><button class="btn" data-act="signup">처음 가입</button></div>`}</div>`;
+}
+async function initCloud() {
+  const C = window.APP_CONFIG; if (!C?.SUPABASE_URL) return;
+  try {
+    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+    sb = createClient(C.SUPABASE_URL, C.SUPABASE_KEY);
+    const { data } = await sb.auth.getSession(); user = data.session?.user || null;
+    sb.auth.onAuthStateChange((_e, s) => { const was = user; user = s?.user || null; if (user && !was) cloudPull(); render(); });
+    if (user) await cloudPull();
+  } catch (e) { $('syncSt').textContent = '오프라인'; }
+  render();
+}
+async function doAuth(mode) {
+  const email = $('aEmail').value.trim(), password = $('aPw').value; if (!email || password.length < 6) return toast('이메일과 6자 이상 비밀번호를 넣어주세요');
+  const r = mode === 'up' ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+  if (r.error) return toast(r.error.message.includes('confirm') ? '가입 확인 메일을 먼저 눌러주세요' : '로그인 실패: ' + r.error.message);
+  if (mode === 'up' && !r.data.session) return toast('가입 확인 메일을 보냈어요. 메일의 링크를 누른 뒤 로그인하세요');
+  toast('로그인했어요');
+}
+async function cloudPull() {
+  if (!sb || !user) return;
+  $('syncSt').textContent = '동기화 중…';
+  const { data, error } = await sb.from('coach_state').select('data,updated_at').eq('user_id', user.id).maybeSingle();
+  if (error) { $('syncSt').textContent = '동기화 실패'; return; }
+  if (data && (data.data?.savedAt || 0) > (S.savedAt || 0)) { S = { ...blank(), ...data.data }; save(true); render(); }
+  else if (S.members.length) await cloudPush(true);
+  $('syncSt').textContent = '저장됨';
+}
+function cloudPush(now) {
+  if (!sb || !user) { $('syncSt').textContent = '이 기기에 저장됨'; return; }
+  clearTimeout(pushT); $('syncSt').textContent = '저장 중…';
+  const go = async () => { const { error } = await sb.from('coach_state').upsert({ user_id: user.id, data: S, updated_at: new Date().toISOString() }); $('syncSt').textContent = error ? '저장 실패(다시 시도)' : '저장됨'; if (error) pushT = setTimeout(go, 5000); };
+  if (now) return go(); pushT = setTimeout(go, 1200);
+}
+
+// ---------- 시작 ----------
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+autoGen();
+render();
+initCloud();
+setInterval(() => { if (ymd(new Date()) !== TODAY) { autoGen(); render(); } }, 60000);

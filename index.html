@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f5a3d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="코치앱">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>코치 회원관리</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f5f1,#0f1a14);--card:light-dark(#fff,#18261d);--ink:light-dark(#14201a,#e8efe9);--mute:light-dark(#5b6b61,#9db0a3);--line:light-dark(#dfe6e0,#2a3b30);--court:#1f5a3d;--ball:#d9ef4a;--ok:#2e8b57;--miss:#d9822b;--off:#7a8a80;--warn:#d0472f;--hold:#3b82c4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+button,input,select,textarea{font:inherit;color:inherit}
+header{background:var(--court);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 12px}
+.hd{max-width:760px;margin:0 auto}
+.top{display:flex;align-items:center;gap:8px}
+h1{font-size:22px;margin:0;flex:1;font-weight:800}
+.sub{opacity:.85;font-size:13px;margin:0}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:12px}
+.tiles button{background:rgba(0,0,0,.22);border:2px solid transparent;color:#fff;border-radius:12px;padding:8px;text-align:left;cursor:pointer}
+.tiles button.on{border-color:var(--ball)}
+.tiles b{display:block;font-size:24px;line-height:1}.tiles .hot b{color:var(--ball)}.tiles span{font-size:11px;opacity:.9}
+main{max-width:760px;margin:0 auto;padding:4px 14px 24px}
+nav.tab{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:10}
+nav.tab button{flex:1;border:0;background:none;padding:8px 0;border-radius:12px;font-size:13px;font-weight:600;color:var(--mute);cursor:pointer}
+nav.tab button[aria-selected=true]{background:var(--court);color:#fff}
+h2{font-size:17px;margin:18px 0 8px;font-weight:800;display:flex;gap:8px;align-items:baseline}
+h2 small{font-weight:400;color:var(--mute);font-size:13px}
+.list{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.li{display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 12px;border:0;border-top:1px solid var(--line);width:100%;background:none;text-align:left;min-height:54px;cursor:pointer}
+.li:first-child{border-top:0}
+.t{font-weight:800;font-variant-numeric:tabular-nums;font-size:15px}
+.nm{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nm small{font-weight:400;color:var(--mute);margin-left:6px;font-size:13px}
+.r{display:flex;gap:6px;align-items:center;justify-content:flex-end}
+.n{font-size:13px;color:var(--mute);white-space:nowrap}
+.b{display:inline-block;padding:2px 9px;border-radius:11px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;background:var(--ok)}
+.b.miss{background:var(--miss)}.b.off{background:var(--off)}.b.noshow,.b.warn{background:var(--warn)}.b.hold{background:var(--hold)}.b.plan{background:none;color:var(--mute);border:1px solid var(--line)}.b.ball{background:var(--ball);color:#10251a}.b.end{background:var(--ink);color:var(--bg)}
+.empty{text-align:center;color:var(--mute);padding:20px 10px}
+.btn{min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-weight:600;cursor:pointer;white-space:nowrap}
+.btn.pri{background:var(--court);color:#fff;border-color:var(--court)}.btn.ball{background:var(--ball);color:#10251a;border-color:var(--ball)}.btn.dan{color:var(--warn);border-color:var(--warn)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.grow{flex:1}
+input,select,textarea{width:100%;min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-size:16px}
+textarea{min-height:110px}
+label{display:block;font-size:14px;font-weight:600;margin:12px 0 4px}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips button{min-height:40px;border-radius:20px;border:1px solid var(--line);background:var(--bg);padding:0 12px;font-weight:600;cursor:pointer}
+.chips button.on{background:var(--court);color:#fff;border-color:var(--court)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:10px}
+.meta{color:var(--mute);font-size:14px}
+.calc{background:var(--bg);border-radius:12px;padding:12px;font-size:14px}.calc b{font-size:22px;display:block}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;z-index:20;align-items:flex-end;justify-content:center}
+.sheet.open{display:flex}
+.sheet .in{background:var(--card);width:100%;max-width:640px;max-height:92vh;overflow:auto;border-radius:20px 20px 0 0;padding:18px 16px calc(24px + env(safe-area-inset-bottom))}
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:14px;display:none;gap:12px;align-items:center;z-index:30;max-width:92vw}
+.toast.show{display:flex}.toast button{background:var(--ball);color:#10251a;border:0;border-radius:10px;min-height:34px;padding:0 12px;font-weight:700}
+.dn{display:flex;align-items:center;gap:8px;margin:12px 0 4px}.dn b{flex:1;text-align:center}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}.tbl td,.tbl th{padding:8px 6px;border-top:1px solid var(--line);text-align:left}.tbl th{font-size:12px;color:var(--mute)}.tbl .num{text-align:right}
+.act{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.st{font-size:12px;color:var(--mute);text-align:right;margin-top:8px}
+.auth{max-width:420px;margin:40px auto;padding:0 16px}
+</style>
+</head>
+<body>
+<header><div class="hd">
+ <div class="top"><div class="grow"><h1>코치 회원관리</h1><p class="sub" id="dateLine"></p></div><span id="syncSt" class="sub"></span></div>
+ <div class="tiles" id="tiles"></div>
+</div></header>
+<main id="main"></main>
+<nav class="tab" role="tablist">
+ <button data-tab="today" role="tab">오늘</button>
+ <button data-tab="week" role="tab">주간</button>
+ <button data-tab="members" role="tab">회원</button>
+ <button data-tab="more" role="tab">더보기</button>
+</nav>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="shTitle"><div class="in">
+ <div class="row"><h2 id="shTitle" class="grow" style="margin:0"></h2><button class="btn" data-close>닫기</button></div>
+ <div id="shBody"></div>
+</div></div>
+<div class="toast" id="toast"><span id="toastMsg"></span><button id="toastUndo">되돌리기</button></div>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
