@@ -3,7 +3,7 @@
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const HELD = ['ok', 'noshow'];                    // 회차가 차감되는 상태
-const REASONS_MEMBER = ['사정', '부상', '독감', '여행', '출장'];
+const REASONS_MEMBER = ['사정', '부상', '독감', '여행', '출장', '기타'];
 const REASONS_OFF = ['우천', '눈', '한파', '코치사정', '코트보수', '휴가'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -112,7 +112,7 @@ function tiles() {
   const rn = S.members.filter(needRenew).length + S.groups.reduce((a, g) => a + gPeople(g).filter(p => pLeft(g, p) <= 1).length, 0);
   const mk = pendingMakeups().length + S.groups.reduce((a, g) => a + gPeople(g).filter(p => pPending(g, p) > 0).length, 0);
   const due = S.members.filter(m => active(m) && m.due).length;
-  const T = [['today', today.length, '오늘 레슨', ''], ['renew', rn, '재등록', 'hot'], ['makeup', mk, '보강 필요', 'hot'], ['due', due, '미결제', 'hot']];
+  const T = [['today', today.length, '오늘 레슨', ''], ['renew', rn, '재등록', 'hot'], ['makeup', mk, '보강', 'hot'], ['due', due, '미결제', 'hot']];
   $('tiles').innerHTML = T.map(([k, n, l, c]) => `<button data-filter="${k}" class="${c} ${filter === k || (!filter && k === 'today' && tab === 'today') ? 'on' : ''}"><b>${n}</b><span>${l}</span></button>`).join('');
 }
 const BADGE = { plan: ['예정', 'plan'], ok: ['진행', ''], noshow: ['노쇼·차감', 'noshow'], miss: ['회원 휴강', 'miss'], off: ['휴강', 'off'] };
@@ -154,15 +154,18 @@ function todayHtml() {
   const ls = S.lessons.filter(l => l.date === curDate).sort((a, b) => a.time.localeCompare(b.time));
   const plan = ls.filter(l => l.status === 'plan');
   const lbl = curDate === TODAY ? '오늘' : `${md(curDate)} (${DAYS[wdOf(curDate)]})`;
-  return `<div class="dn"><button class="btn" data-day="-1" aria-label="이전 날">◀</button><b>${lbl}</b><button class="btn" data-day="1" aria-label="다음 날">▶</button>${curDate !== TODAY ? '<button class="btn" data-day="0">오늘</button>' : ''}</div>
-  ${listHtml(ls, lessonRow, '이날은 레슨이 없어요.')}
+  const done = ls.filter(l => l.status !== 'plan').length, nx = plan[0];
+  const hero = ls.length ? `<div class="hero"><div class="meta">${lbl === '오늘' ? '오늘' : lbl} 레슨</div><div class="big">${plan.length ? `<em>${plan.length}건</em> 남았어요` : '모두 끝났어요 👏'}</div>
+  ${nx ? `<div class="meta" style="margin-top:6px">다음 · ${esc(nx.time)} ${esc(labelOf(nx))}</div>` : ''}<div class="bar"><i style="width:${Math.round(done / ls.length * 100)}%"></i></div><div class="meta">${done} / ${ls.length} 기록 완료</div></div>` : '';
+  return `<div class="dn"><button class="btn" data-day="-1" aria-label="이전 날">‹</button><b>${lbl}</b><button class="btn" data-day="1" aria-label="다음 날">›</button>${curDate !== TODAY ? '<button class="btn" data-day="0">오늘</button>' : ''}</div>
+  ${hero}<h2>${ls.length ? '레슨 목록' : ''}</h2>${listHtml(ls, lessonRow, '이날은 레슨이 없어요.')}
   ${plan.length ? `<div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="allOk">예정 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨·코치 휴강</button></div>` : ''}
   <div class="row" style="margin-top:8px"><button class="btn grow" data-act="addLesson">+ 레슨 추가 (보강·원포인트)</button></div>`;
 }
 function weekHtml() {
   const b = parseD(weekBase); b.setDate(b.getDate() - ((b.getDay() + 6) % 7));
   const days = [...Array(7)].map((_, i) => { const d = new Date(b); d.setDate(b.getDate() + i); return ymd(d); });
-  let h = `<div class="dn"><button class="btn" data-week="-1" aria-label="이전 주">◀</button><b>${md(days[0])} – ${md(days[6])}</b><button class="btn" data-week="1" aria-label="다음 주">▶</button></div>`;
+  let h = `<div class="dn"><button class="btn" data-week="-1" aria-label="이전 주">‹</button><b>${md(days[0])} – ${md(days[6])}</b><button class="btn" data-week="1" aria-label="다음 주">›</button></div>`;
   for (const d of days) {
     const ls = S.lessons.filter(l => l.date === d).sort((a, b) => a.time.localeCompare(b.time));
     if (!ls.length) continue;
@@ -208,7 +211,7 @@ function moreHtml() {
   const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
   const P = S.pay;
   const est = P.mode === 'rate' ? tot * (+P.rate || 0) / 100 : mins / 60 * (+P.hourly || 0);
-  let h = `<h2>레슨비 · 정산</h2><div class="card"><div class="dn" style="margin:0 0 8px"><button class="btn" data-mm="-1" aria-label="이전 달">◀</button><b>${d.getFullYear()}년 ${d.getMonth() + 1}월</b><button class="btn" data-mm="1" aria-label="다음 달">▶</button></div>
+  let h = `<h2>레슨비 · 정산</h2><div class="card"><div class="dn" style="margin:0 0 8px"><button class="btn" data-mm="-1" aria-label="이전 달">‹</button><b>${d.getFullYear()}년 ${d.getMonth() + 1}월</b><button class="btn" data-mm="1" aria-label="다음 달">›</button></div>
   <div class="g2"><div class="calc">결제 ${pays.length}건<b>${won(tot)}</b></div><div class="calc">진행 ${held.length}회<b>${(mins / 60).toFixed(1)}시간</b></div></div>
   <label for="payMode">정산 방식</label><div class="row"><select id="payMode" class="grow"><option value="rate" ${P.mode === 'rate' ? 'selected' : ''}>비율제 (결제액 %)</option><option value="hour" ${P.mode === 'hour' ? 'selected' : ''}>시급제 (시간 × 시급)</option></select><input id="payVal" style="max-width:120px" inputmode="numeric" value="${esc(P.mode === 'rate' ? P.rate : P.hourly)}" aria-label="정산 값"></div>
   <div class="calc" style="margin-top:8px">예상 내 수입<b>${won(est)}</b></div>
