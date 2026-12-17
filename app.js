@@ -146,9 +146,10 @@ function render() {
   bindInputs();
 }
 function welcomeHtml() {
-  return `<h2>시작하기</h2><div class="card"><p>기존 데이터 파일(coach-seed.json)을 불러오면 회원·고정 시간표·12월 레슨이 한 번에 들어와요.</p>
+  return `<h2>시작하기</h2><div class="card"><p>백업 파일(.json)이 있으면 회원·고정 시간표·12월 레슨이 한 번에 들어와요.</p>
   <label for="impFile">데이터 파일 불러오기</label><input type="file" id="impFile" accept="application/json,.json">
-  <p class="meta" style="margin-top:10px">처음부터 직접 입력하려면 아래를 누르세요.</p><button class="btn" data-act="startEmpty">빈 상태로 시작</button></div>${accountHtml()}`;
+  <p class="meta" style="margin-top:14px">다른 방식(엑셀·구글시트·메모)으로 관리하셨다면</p><button class="btn pri" data-imp="open" style="width:100%">엑셀·텍스트로 회원 불러오기</button>
+  <p class="meta" style="margin-top:14px">처음부터 직접 입력하려면 아래를 누르세요.</p><button class="btn" data-act="startEmpty">빈 상태로 시작</button></div>${accountHtml()}`;
 }
 function todayHtml() {
   const ls = S.lessons.filter(l => l.date === curDate).sort((a, b) => a.time.localeCompare(b.time));
@@ -222,7 +223,8 @@ function moreHtml() {
   <div class="row" style="margin-top:8px"><button class="btn" data-act="addDisc">+ 할인</button></div></div>`;
   h += `<h2>테니스장 정보</h2><div class="card"><label for="vName">이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"></div>`;
   h += `<h2>데이터</h2><div class="card"><div class="row"><button class="btn grow" data-act="export">백업 파일 받기</button></div>
-  <label for="impFile">백업/초기 데이터 불러오기</label><input type="file" id="impFile" accept="application/json,.json"><p class="meta">불러오면 이 기기의 지금 데이터를 덮어써요.</p></div>`;
+  <label for="impFile">백업/초기 데이터 불러오기</label><input type="file" id="impFile" accept="application/json,.json"><p class="meta">불러오면 이 기기의 지금 데이터를 덮어써요.</p>
+  <button class="btn" data-imp="open" style="margin-top:10px;width:100%">엑셀·텍스트로 회원 추가</button><p class="meta">기존 회원은 그대로 두고 새 회원만 더해요.</p></div>`;
   h += accountHtml();
   return h;
 }
@@ -490,3 +492,179 @@ autoGen();
 render();
 initCloud();
 setInterval(() => { if (ymd(new Date()) !== TODAY) { autoGen(); render(); } }, 60000);
+
+// ---------- 다른 방식에서 회원 불러오기 (엑셀·CSV·텍스트) ----------
+const IMP_FIELDS = [
+  ['name', '이름 *', /이름|성명|회원|name/i],
+  ['day', '요일', /요일|day/i],
+  ['time', '시간', /시간|시각|time/i],
+  ['type', '형태 (1:1·2:1)', /형태|유형|인원|구분|type/i],
+  ['freq', '주N회', /주\s*\d|횟수|주.?회|빈도/],
+  ['count', '현재 회차', /회차|진행|사용|count/i],
+  ['phone', '연락처', /연락|전화|휴대|핸드폰|phone|tel/i],
+  ['pay', '결제일', /결제|입금|등록일|pay/i],
+  ['memo', '메모', /메모|비고|특이|note|memo/i],
+];
+let IMP = null; // { rows, head, map, recs }
+
+function impEntryHtml() {
+  return `<p class="meta">엑셀·구글시트로 관리하셨다면 파일을 그대로 올리고 열만 맞춰 주세요. 메모·카톡에 적어두셨다면 붙여넣기로 한 번에 읽어요.</p>
+  <h2 style="margin-top:14px">1. 엑셀·구글시트 파일</h2>
+  <label for="impSheet">파일 선택 (.xlsx · .csv)</label><input type="file" id="impSheet" accept=".csv,.xlsx,.xls,text/csv">
+  <p class="meta">구글시트는 [파일 → 다운로드 → .xlsx 또는 .csv]로 받은 뒤 올리세요.</p>
+  <h2 style="margin-top:14px">2. 표준 양식</h2>
+  <p class="meta">새로 정리하신다면 양식을 받아 채운 뒤 위 1번으로 올리세요.</p>
+  <button class="btn" data-imp="tpl">양식 받기 (엑셀에서 열림)</button>
+  <h2 style="margin-top:14px">3. 텍스트 붙여넣기</h2>
+  <label for="impText">한 줄에 한 명씩</label>
+  <textarea id="impText" placeholder="김철수 화 19:00 주1회 3회차 010-1234-5678&#10;이영희·박민수 목 20:30 2:1 주2회 5회&#10;정하늘 월수 18:00 1:1 2회"></textarea>
+  <button class="btn pri" data-imp="readText" style="margin-top:10px">읽어보기</button>`;
+}
+function openImport() { openSheet('회원 불러오기', impEntryHtml()); bindImp(); }
+function bindImp() {
+  const f = $('impSheet'); if (f) f.onchange = () => readSheetFile(f.files[0]);
+  document.querySelectorAll('[data-impcol]').forEach(s => s.onchange = () => { IMP.map[s.dataset.impcol] = s.value === '' ? -1 : +s.value; impBuild(); impPreview(); });
+  const hr = $('impHead'); if (hr) hr.onchange = () => { IMP.head = +hr.value; impGuess(); impBuild(); impPreview(); };
+}
+
+// CSV 파서 (따옴표·쉼표·줄바꿈 처리)
+function parseCSV(t) {
+  t = t.replace(/^\uFEFF/, ''); const out = []; let row = [], cur = '', q = false;
+  const sep = (t.split('\n')[0].match(/\t/g) || []).length > (t.split('\n')[0].match(/,/g) || []).length ? '\t' : ',';
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; continue; }
+    if (c === '"') q = true; else if (c === sep) { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && t[i + 1] === '\n') i++; row.push(cur); out.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if (cur || row.length) { row.push(cur); out.push(row); }
+  return out.filter(r => r.some(x => String(x).trim()));
+}
+async function readSheetFile(file) {
+  if (!file) return;
+  try {
+    let rows;
+    if (/\.xlsx?$/i.test(file.name)) {
+      toast('엑셀 파일을 읽는 중이에요…');
+      const X = await import('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/xlsx.mjs');
+      const wb = X.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      rows = X.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' }).filter(r => r.some(x => String(x).trim()));
+    } else {
+      const buf = await file.arrayBuffer();
+      let t = new TextDecoder('utf-8').decode(buf);
+      if (t.includes('\uFFFD')) t = new TextDecoder('euc-kr').decode(buf); // 한글 엑셀 CSV
+      rows = parseCSV(t);
+    }
+    if (!rows.length) return toast('빈 파일이에요');
+    rows = rows.map(r => r.map(x => String(x ?? '').trim()));
+    const sc = r => r.filter(x => IMP_FIELDS.some(f => f[2].test(x))).length;
+    let hi = 0; rows.slice(0, 10).forEach((r, i) => { if (sc(r) > sc(rows[hi])) hi = i; });
+    IMP = { rows, head: hi, map: {}, recs: [] };
+    impGuess(); impBuild(); impMapSheet();
+  } catch (e) { console.log(e); toast('파일을 읽지 못했어요. 인터넷 연결을 확인하거나 .csv로 저장해 올려주세요'); }
+}
+function impGuess() {
+  const h = IMP.rows[IMP.head] || []; IMP.map = {};
+  for (const [k, , re] of IMP_FIELDS) { const i = h.findIndex((x, j) => re.test(x) && (k === 'time' || !Object.values(IMP.map).includes(j))); IMP.map[k] = i; }
+  if (IMP.map.name < 0) IMP.map.name = 0;
+}
+function impMapSheet() {
+  const h = IMP.rows[IMP.head] || [], cols = Math.max(...IMP.rows.map(r => r.length));
+  const opt = sel => `<option value="">— 없음 —</option>` + Array.from({ length: cols }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${String.fromCharCode(65 + (i % 26))}열 · ${esc(h[i] || '(제목 없음)')}</option>`).join('');
+  openSheet('열 맞추기', `<p class="meta">왼쪽 항목이 파일의 어느 열인지 골라주세요. 제목을 보고 미리 맞춰뒀어요.</p>
+  <label for="impHead">제목 줄</label><select id="impHead">${IMP.rows.slice(0, 10).map((r, i) => `<option value="${i}" ${i === IMP.head ? 'selected' : ''}>${i + 1}번째 줄 · ${esc(r.filter(Boolean).slice(0, 3).join(', '))}</option>`).join('')}</select>
+  ${IMP_FIELDS.map(([k, n]) => `<label>${n}</label><select data-impcol="${k}">${opt(IMP.map[k])}</select>`).join('')}
+  <p class="meta" style="margin-top:8px">요일·시간이 한 칸에 같이 있으면("화 19:00") 둘 다 같은 열로 고르면 돼요.</p>
+  <div id="impPrev"></div>`);
+  bindImp(); impPreview();
+}
+
+// 한 줄(또는 한 행)을 회원 정보로 해석
+function parseLine(s) {
+  s = String(s || '').replace(/\s+/g, ' ').trim(); if (!s) return null;
+  const r = { days: [], time: '', type: '', freq: 0, count: null, phone: '', pay: '' };
+  let t = s; const cut = m => { t = t.slice(0, m.index) + ' ' + t.slice(m.index + m[0].length); };
+  const ph = t.match(/01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}/); if (ph) { r.phone = ph[0].replace(/\D/g, ''); cut(ph); }
+  const ty = t.match(/(?<![\d:])([1-8])\s*[:대]\s*1(?![\d:])/); if (ty) { r.type = ty[1] + ':1'; cut(ty); }
+  const fq = t.match(/주\s*([1-7])\s*회/); if (fq) { r.freq = +fq[1]; cut(fq); }
+  const pd = t.match(/(\d{1,2})\s*[\/.월]\s*(\d{1,2})\s*일?\s*(?:카드\s*결제|카드|카|입금|입|결제)/); if (pd) { r.pay = `${TODAY.slice(0, 4)}-${pd[1].padStart(2, '0')}-${pd[2].padStart(2, '0')}`; cut(pd); }
+  const tm = t.match(/(오후|오전)?\s*(\d{1,2}):(\d{2})/) || t.match(/(오후|오전)?\s*(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?/);
+  if (tm) {
+    let hh = +tm[2], mm = tm[3] ? +tm[3] : (tm[4] ? 30 : 0);
+    if (tm[1] === '오후' && hh < 12) hh += 12; else if (!tm[1] && hh >= 1 && hh <= 5) hh += 12; // 1~5시는 오후로 봐요
+    if (hh < 24 && mm < 60) { r.time = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0'); cut(tm); }
+  }
+  const cn = t.match(/(\d{1,2})\s*회\s*(?:차|째|진행|사용)?/); if (cn) { r.count = +cn[1]; cut(cn); }
+  const dm = t.match(/(?<![가-힣])([월화수목금토일](?:\s*[,·\/]?\s*[월화수목금토일])*)\s*(?:요일)?(?=\s|$|\d)/);
+  if (dm) { r.days = [...new Set(dm[1].replace(/[^월화수목금토일]/g, '').split('').map(c => DAYS.indexOf(c)))]; cut(dm); }
+  r.name = t.replace(/[()\[\]]/g, ' ').replace(/결제|입금|완료|레슨|회원님?|님/g, ' ').replace(/\s+/g, ' ').trim().replace(/\s*[,&\/]\s*|\s*와\s+|\s+/g, '·').replace(/·+/g, '·').replace(/^·|·$/g, '');
+  if (!r.type) r.type = r.name.includes('·') ? '2:1' : '1:1';
+  return r;
+}
+function impBuild() {
+  const M = IMP.map, g = (row, k) => M[k] >= 0 ? (row[M[k]] || '') : '';
+  IMP.recs = IMP.rows.slice(IMP.head + 1).map(row => {
+    const name = g(row, 'name'); if (!name || /^합계|^총/.test(name)) return null;
+    const p = parseLine([g(row, 'day'), M.time !== M.day ? g(row, 'time') : '', g(row, 'type'), g(row, 'freq') && !/주/.test(g(row, 'freq')) ? '주' + g(row, 'freq') + '회' : g(row, 'freq')].join(' ')) || {};
+    const c = g(row, 'count').match(/\d+/), pay = g(row, 'pay').match(/(\d{4})?\D*?(\d{1,2})\D+(\d{1,2})/);
+    return { name: name.replace(/\s*[,&\/]\s*/g, '·'), days: p.days || [], time: p.time || '', type: /2/.test(g(row, 'type')) ? '2:1' : (p.type && p.type !== '1:1' ? p.type : (name.includes('·') || /[,&\/]/.test(name) ? '2:1' : '1:1')), freq: p.freq || 0, count: c ? +c[0] : null,
+      phone: g(row, 'phone').replace(/\D/g, ''), pay: pay ? `${pay[1] || TODAY.slice(0, 4)}-${pay[2].padStart(2, '0')}-${pay[3].padStart(2, '0')}` : '', memo: g(row, 'memo') };
+  }).filter(Boolean);
+}
+function impPlan(r) {
+  if (!S.products.length) S.products = defaultProducts();
+  const wkend = r.days.length && r.days.every(d => d === 0 || d === 6);
+  const c = (r.freq || Math.max(1, r.days.length)) >= 2 ? 8 : 4;
+  const form = r.type === '2:1' ? '2:1' : '1:1';
+  const ok = p => (p.form ? p.form === form : p.n.includes(form)) && +p.c === c;
+  return S.products.find(p => ok(p) && (wkend ? p.n.includes('주말') : !p.n.includes('주말'))) || S.products.find(ok) || S.products[0];
+}
+function impPreview() {
+  const box = $('impPrev') || $('shBody'), R = IMP.recs;
+  const exist = new Set(S.members.map(m => m.name));
+  const html = `<h2 style="margin-top:16px">미리보기 <small>${R.length}명</small></h2>
+  ${R.length ? `<div class="card" style="padding:4px 0">${R.slice(0, 30).map(r => { const p = impPlan(r); return `<div class="li" style="cursor:default"><div class="grow"><b>${esc(r.name)}</b>${exist.has(r.name) ? ' <span class="bd b-miss">이미 있음</span>' : ''}<div class="meta">${r.days.length ? r.days.map(d => DAYS[d]).join('') : '요일 ?'} ${esc(r.time || '시간 ?')} · ${esc(r.type)} · ${esc(p?.n || '')}${r.count != null ? ' · ' + r.count + '회 진행' : ''}${r.pay ? ' · 결제 ' + md(r.pay) : ''}</div></div></div>`; }).join('')}${R.length > 30 ? `<p class="meta" style="padding:8px 16px">외 ${R.length - 30}명</p>` : ''}</div>
+  <p class="meta">"이미 있음"은 건너뛰어요. 요일·시간이 없으면 회원만 등록되고, 나중에 회원 화면에서 고정 시간을 넣으면 돼요.</p>
+  <button class="btn pri" data-imp="apply" style="margin-top:10px;width:100%">${R.filter(r => !exist.has(r.name)).length}명 불러오기</button>` : '<p class="meta">읽은 회원이 없어요. 열을 다시 맞춰주세요.</p>'}`;
+  if ($('impPrev')) $('impPrev').innerHTML = html; else { box.innerHTML = html + `<button class="btn" data-imp="back" style="margin-top:8px;width:100%">다시 입력</button>`; }
+}
+function impApply() {
+  if (!S.products.length) S.products = defaultProducts();
+  if (!S.venue?.name) S.venue = { name: '내 테니스장', lesson: '' };
+  const exist = new Set(S.members.map(m => m.name)); let n = 0, ns = 0;
+  for (const r of IMP.recs) {
+    if (exist.has(r.name)) continue; exist.add(r.name);
+    const p = impPlan(r);
+    const m = { id: uid('m'), name: r.name, type: r.type, phone: r.phone, memo: r.memo || '', rest: '', plan: p?.k || '', total: p?.c || 4, base: r.count || 0, since: TODAY, notes: [] };
+    S.members.push(m); n++;
+    if (r.time) for (const d of r.days) { const s = { id: uid('s'), mid: m.id, day: d, time: r.time, dur: 30 }; S.slots.push(s); ns++; }
+    if (r.pay) S.payments.push({ id: uid('p'), mid: m.id, date: r.pay, how: '불러오기', plan: m.plan, amt: p?.f || 0 });
+  }
+  for (const ym of S.gen) if (ym >= TODAY.slice(0, 7)) genMonth(ym, TODAY);
+  autoGen(); save(); IMP = null; closeSheet(); render();
+  toast(`회원 ${n}명 · 고정 시간 ${ns}개를 불러왔어요`);
+}
+function impTemplate() {
+  const rows = [['이름', '요일', '시간', '형태', '주N회', '현재 회차', '연락처', '결제일', '메모'],
+    ['김철수', '화', '19:00', '1:1', '1', '3', '010-1234-5678', '2026-12-01', '백핸드 교정 중'],
+    ['이영희·박민수', '월수', '20:30', '2:1', '2', '5', '', '', '부부']];
+  const csv = '\uFEFF' + rows.map(r => r.map(x => /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = '회원_불러오기_양식.csv'; a.click();
+  toast('양식을 받았어요 · 예시 2줄은 지우고 채워주세요');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-imp]'); if (!b) return;
+  const a = b.dataset.imp;
+  if (a === 'open') return openImport();
+  if (a === 'tpl') return impTemplate();
+  if (a === 'back') return openImport();
+  if (a === 'apply') return impApply();
+  if (a === 'readText') {
+    const lines = ($('impText').value || '').split('\n').map(x => x.trim()).filter(Boolean);
+    if (!lines.length) return $('impText').focus();
+    IMP = { rows: [['원문'], ...lines.map(l => [l])], head: 0, map: {}, recs: lines.map(parseLine).filter(r => r && r.name) };
+    openSheet('불러오기 확인', ''); impPreview();
+  }
+});
