@@ -1,6 +1,6 @@
 {
-  "name": "코치 회원관리",
-  "short_name": "코치앱",
+  "name": "매치업 · 코치 회원관리",
+  "short_name": "매치업",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
