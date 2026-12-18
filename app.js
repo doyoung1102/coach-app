@@ -1,4 +1,4 @@
-// 코치 회원관리 PWA — 1차 버전
+// 매치업 — 코치 회원관리 PWA
 // 데이터는 이 기기(localStorage)에 먼저 저장되고, 로그인하면 Supabase로 동기화돼요.
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -159,11 +159,16 @@ function todayHtml() {
   const hero = ls.length ? `<div class="hero"><div class="meta">${lbl === '오늘' ? '오늘' : lbl} 레슨</div><div class="big">${plan.length ? `<em>${plan.length}건</em> 남았어요` : '모두 끝났어요 👏'}</div>
   ${nx ? `<div class="meta" style="margin-top:6px">다음 · ${esc(nx.time)} ${esc(labelOf(nx))}</div>` : ''}<div class="bar"><i style="width:${Math.round(done / ls.length * 100)}%"></i></div><div class="meta">${done} / ${ls.length} 기록 완료</div></div>` : '';
   return `<div class="dn"><button class="btn" data-day="-1" aria-label="이전 날">‹</button><b>${lbl}</b><button class="btn" data-day="1" aria-label="다음 날">›</button>${curDate !== TODAY ? '<button class="btn" data-day="0">오늘</button>' : ''}</div>
-  ${hero}<h2>${ls.length ? '레슨 목록' : ''}</h2>${listHtml(ls, lessonRow, '이날은 레슨이 없어요.')}
+  ${hero}${curDate === TODAY ? earnCardHtml() : ''}<h2>${ls.length ? '레슨 목록' : ''}</h2>${listHtml(ls, lessonRow, '이날은 레슨이 없어요.')}
   ${plan.length ? `<div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="allOk">예정 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨·코치 휴강</button></div>` : ''}
   <div class="row" style="margin-top:8px"><button class="btn grow" data-act="addLesson">+ 레슨 추가 (보강·원포인트)</button></div>`;
 }
 function weekHtml() {
+  const tg = `<div class="seg"><button data-x="wv" data-v="list" class="${weekView !== 'grid' ? 'on' : ''}">목록</button><button data-x="wv" data-v="grid" class="${weekView === 'grid' ? 'on' : ''}">일정표</button></div>`;
+  if (weekView === 'grid') return tg + gridHtml();
+  return tg + weekList();
+}
+function weekList() {
   const b = parseD(weekBase); b.setDate(b.getDate() - ((b.getDay() + 6) % 7));
   const days = [...Array(7)].map((_, i) => { const d = new Date(b); d.setDate(b.getDate() + i); return ymd(d); });
   let h = `<div class="dn"><button class="btn" data-week="-1" aria-label="이전 주">‹</button><b>${md(days[0])} – ${md(days[6])}</b><button class="btn" data-week="1" aria-label="다음 주">›</button></div>`;
@@ -221,6 +226,7 @@ function moreHtml() {
   <div class="row" style="margin-top:8px"><button class="btn" data-act="addProduct">+ 상품</button></div></div>`;
   h += `<h2>할인 <small>없으면 비워두세요</small></h2><div class="card">${(S.discounts || []).map((x, i) => `<div class="row" style="margin-top:6px"><input data-disc="${i}" data-f="n" value="${esc(x.n)}" class="grow" aria-label="할인 이름"><input data-disc="${i}" data-f="v" value="${esc(x.v)}" inputmode="numeric" style="max-width:80px" aria-label="할인 %"><span class="meta">%</span><button class="btn dan" data-act="delDisc" data-i="${i}" aria-label="삭제">✕</button></div>`).join('') || '<p class="meta">할인하지 않으면 그대로 두세요.</p>'}
   <div class="row" style="margin-top:8px"><button class="btn" data-act="addDisc">+ 할인</button></div></div>`;
+  h += quoteSettingsHtml();
   h += `<h2>테니스장 정보</h2><div class="card"><label for="vName">이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"></div>`;
   h += `<h2>데이터</h2><div class="card"><div class="row"><button class="btn grow" data-act="export">백업 파일 받기</button></div>
   <label for="impFile">백업/초기 데이터 불러오기</label><input type="file" id="impFile" accept="application/json,.json"><p class="meta">불러오면 이 기기의 지금 데이터를 덮어써요.</p>
@@ -271,7 +277,9 @@ function openMember(id) {
   <div><label for="fPlan">등록 상품</label><select id="fPlan">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m?.plan === p.k ? 'selected' : ''}>${esc(p.n)}</option>`).join('')}</select></div></div>
   ${m ? `<div class="g2"><div><label for="fBase">이번 등록분 진행(조정)</label><input id="fBase" inputmode="numeric" value="${usedOf(m)}"></div><div><label for="fTotal">등록 횟수</label><input id="fTotal" inputmode="numeric" value="${esc(m.total)}"></div></div>` : ''}
   <label for="fMemo">메모</label><input id="fMemo" value="${esc(m?.memo || '')}">
+  ${m ? `<details class="fold"><summary>가입 정보 ${m.join?.sido ? '· ' + esc(m.join.sido + ' ' + (m.join.gu || '')) : '(미입력)'}</summary>${joinHtml(m)}</details>` : joinHtml(null)}
   <div class="row" style="margin-top:12px"><button class="btn pri grow" data-act="saveMember" data-id="${esc(m?.id || '')}">저장</button></div>
+  ${m ? attHtml(m) + `<div class="row" style="margin-top:8px"><button class="btn grow" data-x="mview" data-id="${esc(m.id)}">회원 화면 미리보기</button></div>` : ''}
   ${m ? `<h2>고정 시간</h2>${sl.length ? `<div class="chips">${sl.map(s => `<button data-act="delSlot" data-id="${esc(s.id)}" aria-label="${DAYS[s.day]} ${s.time} 삭제">${DAYS[s.day]} ${esc(s.time)} ✕</button>`).join('')}</div>` : '<p class="meta">고정 시간이 없어요.</p>'}
   <div class="row" style="margin-top:8px"><select id="slDay" style="max-width:90px" aria-label="요일">${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}">${DAYS[d]}</option>`).join('')}</select><input type="time" id="slTime" step="1800" value="19:00" style="max-width:130px" aria-label="시간"><button class="btn" data-act="addSlot" data-id="${esc(m.id)}">+ 추가</button></div>
   <p class="meta">고정 시간을 넣으면 매달 레슨이 자동으로 생겨요. 지우면 오늘 이후 예정 레슨이 빠져요.</p>
@@ -326,7 +334,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) { if (e.target === $('sheet')) closeSheet(); return; }
   const d = b.dataset;
   if ('close' in d) return closeSheet();
-  if (d.tab) { tab = d.tab; filter = null; closeSheet(); window.scrollTo(0, 0); return render(); }
+  if (d.tab) { tab = d.tab; filter = null; closeSheet(); window.scrollTo(0, 0); render(); return scrollGridToday(); }
   if (d.filter !== undefined) { filter = d.filter || null; if (filter === 'today') { tab = 'today'; curDate = TODAY; filter = null; } return render(); }
   if (d.day) { curDate = d.day === '0' ? TODAY : addDays(curDate, +d.day); return render(); }
   if (d.week) { weekBase = addDays(weekBase, 7 * +d.week); return render(); }
@@ -338,7 +346,7 @@ document.addEventListener('click', async e => {
     const l = S.lessons.find(x => x.id === $('shBody').dataset.lesson); if (!l) return;
     const prev = setStatus(l, d.ls || d.lsr, d.why);
     save(); closeSheet(); render();
-    return toast(`${labelOf(l)} ${BADGE[l.status][0]}${l.num ? ' · ' + l.num + '회차' : ''}`, () => { for (const k of Object.keys(l)) delete l[k]; Object.assign(l, prev); save(); render(); });
+    return toast(`${labelOf(l)} ${BADGE[l.status][0]}${l.num ? ' · ' + l.num + '회차' : ''}${HELD.includes(l.status) && lessonShare(l) ? ` · 💰 +${won(lessonShare(l))}` : ''}`, () => { for (const k of Object.keys(l)) delete l[k]; Object.assign(l, prev); save(); render(); });
   }
   if (d.gabs !== undefined) {
     const l = S.lessons.find(x => x.id === $('shBody').dataset.lesson), g = grp(l.gid), p = gPeople(g)[+d.gabs];
@@ -378,8 +386,13 @@ document.addEventListener('click', async e => {
     case 'saveMember': {
       const name = $('fName').value.trim(); if (!name) return $('fName').focus();
       let m = d.id ? mem(d.id) : null; const plan = $('fPlan').value;
+      const J = $('jAgree') ? readJoin() : null;
+      if (!m && !$('fPhone').value.trim()) { toast('연락처를 입력해 주세요'); return $('fPhone').focus(); }
+      if (!m && J && !J.sido) { toast('지역(시·도)을 선택해 주세요'); return $('jSido').focus(); }
+      if (!m && J && !J.agree) { toast('개인정보 수집·이용 동의가 필요해요'); return $('jAgree').focus(); }
       if (!m) { m = { id: uid('m'), base: 0, since: TODAY, notes: [], total: planOf(plan)?.c || 4 }; S.members.push(m); }
       Object.assign(m, { name, type: $('fType').value, rest: $('fRest').value, phone: $('fPhone').value.trim(), memo: $('fMemo').value.trim(), plan });
+      if (J) m.join = { ...(m.join || {}), ...J, at: m.join?.at || J.at };
       if ($('fTotal')) m.total = +$('fTotal').value || m.total;
       if ($('fBase')) { const want = +$('fBase').value || 0, cur = usedOf(m); if (want !== cur) m.base = (+m.base || 0) + (want - cur); }
       if (isEnd(m)) S.lessons = S.lessons.filter(l => !(l.mid === m.id && l.status === 'plan' && l.date > TODAY));
@@ -397,9 +410,9 @@ document.addEventListener('click', async e => {
       Object.assign(m, { plan: p.k, total: p.c, base: 0, since: TODAY, due: false });
       const pay = { id: uid('p'), mid: m.id, date: TODAY, how: $('rHow').value, plan: p.k, amt, disc: ds.map(x => x.n).join('+') };
       S.payments.push(pay); save(); render(); openMember(m.id);
-      return toast(`${m.name} ${p.n} 시작 · ${won(amt)}`, () => { Object.assign(m, prev); prevL.forEach(([l, v]) => l.pre = v); S.payments = S.payments.filter(x => x !== pay); save(); render(); });
+      return toast(`${m.name} ${p.n} 시작 · ${won(amt)}${shareOf(amt) ? ` · 💰 적립 +${won(shareOf(amt))}` : ''}`, () => { Object.assign(m, prev); prevL.forEach(([l, v]) => l.pre = v); S.payments = S.payments.filter(x => x !== pay); save(); render(); });
     }
-    case 'payNext': { const m = mem(d.id), p = planOf(m.plan); S.payments.push({ id: uid('p'), mid: m.id, date: TODAY, how: '선결제', plan: m.plan, amt: p?.f || 0, next: true }); m.due = false; save(); render(); openMember(m.id); return toast('다음 등록분 결제를 기록했어요'); }
+    case 'payNext': { const m = mem(d.id), p = planOf(m.plan); S.payments.push({ id: uid('p'), mid: m.id, date: TODAY, how: '선결제', plan: m.plan, amt: p?.f || 0, next: true }); m.due = false; save(); render(); openMember(m.id); return toast(`다음 등록분 결제를 기록했어요${shareOf(p?.f) ? ` · 💰 적립 +${won(shareOf(p?.f))}` : ''}`); }
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
     case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (!t && !v) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
     case 'memberCard': return showText('회원에게 보낼 문구', memberCard(mem(d.id)));
@@ -668,3 +681,168 @@ document.addEventListener('click', e => {
     openSheet('불러오기 확인', ''); impPreview();
   }
 });
+
+// ================= 1단계 확장: 일정표 · 적립금 · 출석 그래프 · 가입 정보 · 명언 =================
+var weekView = 'list', gridOff = 0, qTimer = null, qIdx = 0;
+var REGIONS = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주'];
+var QUOTES = [
+  ['천 리 길도 한 걸음부터.', '속담'], ['시작이 반이다.', '속담'], ['오늘 걷지 않으면 내일은 뛰어야 한다.', '속담'],
+  ['느려도 괜찮아요. 멈추지만 않으면 돼요.', '공자의 말에서'], ['준비된 사람에게 기회가 온다.', '루이 파스퇴르의 말에서'], ['말보다 실천이 낫다.', '벤저민 프랭클린'],
+  ['연습은 거짓말을 하지 않아요.', '매치업'], ['꾸준함이 재능을 이겨요.', '매치업'], ['다음 공이 가장 중요한 공이에요.', '매치업'],
+  ['라켓은 가볍게, 발은 부지런히.', '매치업'], ['오늘의 한 회차가 한 달 뒤 실력이 돼요.', '매치업'], ['땀은 배신하지 않아요.', '매치업'],
+  ['어제보다 나은 오늘이면 충분해요.', '매치업'], ['실수한 공은 잊고, 다음 공에 집중해요.', '매치업'], ['작은 성공이 쌓여 큰 자신감이 돼요.', '매치업'],
+  ['지금 흘린 땀이 다음 경기의 여유가 돼요.', '매치업'], ['포기하지 않는 한 끝난 게 아니에요.', '매치업'], ['좋은 습관이 좋은 스윙을 만들어요.', '매치업']
+];
+
+// ---------- 명언 ----------
+function quoteList() { const c = (S.qcfg?.custom || []).filter(Boolean).map(t => [t, '']); return c.length ? [...c, ...QUOTES] : QUOTES; }
+function showQuote(step) {
+  const el = $('quote'); if (!el) return;
+  const L = quoteList(); qIdx = (qIdx + (step ? 1 : 0)) % L.length;
+  const [t, a] = L[qIdx];
+  el.classList.remove('in'); void el.offsetWidth;
+  el.innerHTML = `<span class="q">“${esc(t)}”</span>${a ? `<span class="a">${esc(a)}</span>` : ''}`;
+  el.classList.add('in');
+}
+function startQuotes() {
+  clearInterval(qTimer);
+  const sec = Math.max(5, +(S.qcfg?.sec) || 10);
+  qIdx = Math.floor(Math.random() * quoteList().length); showQuote(false);
+  qTimer = setInterval(() => showQuote(true), sec * 1000);
+}
+function quoteSettingsHtml() {
+  const c = S.qcfg || {};
+  return `<h2>명언</h2><div class="card"><label for="qSec">바뀌는 간격</label><select id="qSec">${[5, 10, 20, 30, 60].map(s => `<option value="${s}" ${(+c.sec || 10) === s ? 'selected' : ''}>${s < 60 ? s + '초' : '1분'}마다</option>`).join('')}</select>
+  <label for="qCustom">우리 테니스장 문구 (한 줄에 하나)</label><textarea id="qCustom" placeholder="예) 오늘도 즐겁게 한 게임!">${esc((c.custom || []).join('\n'))}</textarea><p class="meta">적은 문구가 기본 명언과 함께 돌아가며 나와요.</p></div>`;
+}
+
+// ---------- 적립금 ----------
+function ymOff(k) { const d = new Date(); return ymd(new Date(d.getFullYear(), d.getMonth() + k, 1)).slice(0, 7); }
+function shareOf(amt) { const P = S.pay || {}; return P.mode === 'hour' ? 0 : Math.round((+amt || 0) * (+P.rate || 0) / 100); }
+function lessonShare(l) { const P = S.pay || {}; return P.mode === 'hour' ? Math.round((+l.dur || 30) / 60 * (+P.hourly || 0)) : 0; }
+function earnItems(ym) {
+  const P = S.pay || {};
+  if (P.mode === 'hour') return S.lessons.filter(l => l.date.startsWith(ym) && l.date <= TODAY && HELD.includes(l.status)).map(l => ({ d: l.date, t: `${labelOf(l)} 레슨 ${l.time}`, v: lessonShare(l) }));
+  return S.payments.filter(p => p.date.startsWith(ym)).map(p => ({ d: p.date, t: `${mem(p.mid)?.name || p.name || ''} 결제`, v: shareOf(p.amt) }));
+}
+function sumV(a) { return a.reduce((s, x) => s + x.v, 0); }
+function earnCardHtml() {
+  const dd = TODAY.slice(8), cur = earnItems(ymOff(0)), prev = sumV(earnItems(ymOff(-1)).filter(x => x.d.slice(8) <= dd)), tot = sumV(cur);
+  const last = cur.slice().sort((a, b) => b.d.localeCompare(a.d)).slice(0, 3);
+  const diff = prev ? Math.round((tot - prev) / prev * 100) : null;
+  return `<button class="hero earn" data-x="earn" aria-label="적립금 자세히 보기"><div class="meta">이번 달 내 적립금 💰</div><div class="big"><em>${won(tot)}</em></div>
+  <div class="meta" style="margin-top:4px">지난달 같은 기간 ${won(prev)}${diff !== null ? ` · <b class="${diff >= 0 ? 'up' : 'down'}">${diff >= 0 ? '▲' : '▼'} ${Math.abs(diff)}%</b>` : ''}</div>
+  ${last.length ? `<div class="feed">${last.map(x => `<div><span>${md(x.d)} ${esc(x.t)}</span><b>+${won(x.v)}</b></div>`).join('')}</div>` : '<div class="meta" style="margin-top:8px">결제를 기록하면 여기 바로 쌓여요.</div>'}</button>`;
+}
+function openEarn() {
+  const months = [-5, -4, -3, -2, -1, 0].map(k => ({ ym: ymOff(k), v: sumV(earnItems(ymOff(k))) }));
+  const mx = Math.max(1, ...months.map(m => m.v));
+  const cur = earnItems(ymOff(0)).sort((a, b) => b.d.localeCompare(a.d));
+  const P = S.pay || {};
+  openSheet('내 적립금', `<div class="calc">이번 달 누적<b>${won(sumV(cur))}</b><span class="meta">${P.mode === 'hour' ? `시급제 · 시간당 ${won(P.hourly)} · 레슨을 진행하면 쌓여요` : `비율제 · 결제액의 ${+P.rate || 0}% · 결제하면 바로 쌓여요`}</span></div>
+  <h2>최근 6개월</h2><div class="bars">${months.map(m => `<div class="bc"><i style="height:${Math.round(m.v / mx * 100)}%"></i><span>${+m.ym.slice(5)}월</span><small>${m.v >= 10000 ? Math.round(m.v / 10000) + '만' : m.v ? won(m.v) : ''}</small></div>`).join('')}</div>
+  <h2>이번 달 적립 내역</h2>${cur.length ? `<table class="tbl">${cur.map(x => `<tr><td>${md(x.d)}</td><td>${esc(x.t)}</td><td class="num">+${won(x.v)}</td></tr>`).join('')}</table>` : '<p class="meta">아직 적립 내역이 없어요.</p>'}
+  <p class="meta" style="margin-top:10px">정산 방식은 더보기 → 레슨비·정산에서 바꿀 수 있어요. 회원에게는 보이지 않아요.</p>`);
+}
+
+// ---------- 레슨 일정표 (근태표 형식) ----------
+function cellOf(l) {
+  const mk = l.kind === 'makeup';
+  if (l.status === 'miss' || l.status === 'off') {
+    if (l.gid) return ['cy', (l.why || '휴')[0]];
+    if (l.mkId) return ['cyd', '보강잡힘'];
+    if (l.mkSkip) return ['cx', (l.why || '휴')[0]];
+    return ['cy', (l.why || '휴')[0]];
+  }
+  if (l.status === 'noshow') return ['cr', '노쇼'];
+  if (l.status === 'ok') return [mk ? 'cg' : 'cb', (mk ? '보' : '') + (l.num || '✓')];
+  return [mk ? 'cg2' : 'cp', mk ? '보강' : '예정'];
+}
+function gridHtml() {
+  const b = new Date(); const d0 = new Date(b.getFullYear(), b.getMonth() + gridOff, 1);
+  const ym = ymd(d0).slice(0, 7), N = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
+  const ls = S.lessons.filter(l => l.date.startsWith(ym));
+  const keys = [...new Set(ls.map(l => l.mid ? 'm:' + l.mid : 'g:' + l.gid))];
+  const rows = keys.map(k => { const [t, id] = k.split(':'); const g = t === 'g' && grp(id); return { t, id, name: t === 'm' ? (mem(id)?.name || '?') : g ? `${g.name} ${DAYS[g.day]}` : '그룹' }; }).sort((a, c) => a.name.localeCompare(c.name, 'ko'));
+  const days = [...Array(N)].map((_, i) => ym + '-' + String(i + 1).padStart(2, '0'));
+  const byKey = {}; for (const l of ls) { const k = (l.mid ? l.mid : l.gid) + '|' + l.date; (byKey[k] = byKey[k] || []).push(l); }
+  const pend = ls.filter(l => cellOf(l)[0] === 'cy').length;
+  return `<div class="dn"><button class="btn" data-x="gm" data-v="-1" aria-label="이전 달">‹</button><b>${d0.getFullYear()}년 ${d0.getMonth() + 1}월</b><button class="btn" data-x="gm" data-v="1" aria-label="다음 달">›</button></div>
+  <div class="legend"><span class="cb">진행</span><span class="cg">보강</span><span class="cp">예정</span><span class="cy">보강 필요</span><span class="cyd">보강 잡힘</span><span class="cr">노쇼</span></div>
+  ${pend ? `<p class="meta" style="margin:6px 4px">노란 칸 ${pend}개를 누르면 보강 날짜를 바로 잡을 수 있어요.</p>` : ''}
+  ${rows.length ? `<div class="gridwrap"><table class="grid"><thead><tr><th class="nm">회원</th>${days.map(d => { const w = wdOf(d); return `<th class="${w === 0 ? 'sun' : w === 6 ? 'sat' : ''} ${d === TODAY ? 'today' : ''}">${+d.slice(8)}<small>${DAYS[w]}</small></th>`; }).join('')}</tr></thead>
+  <tbody>${rows.map(r => `<tr><th class="nm">${esc(r.name)}</th>${days.map(d => { const c = (byKey[r.id + '|' + d] || []).sort((a, x) => a.time.localeCompare(x.time)); if (!c.length) return '<td></td>'; const [cls, txt] = cellOf(c[0]); return `<td><button class="gc ${cls}" data-lesson="${esc(c[0].id)}" aria-label="${esc(r.name)} ${md(d)} ${esc(c[0].time)} ${esc(BADGE[c[0].status]?.[0] || '')}">${esc(txt)}${c.length > 1 ? '<sup>+' + (c.length - 1) + '</sup>' : ''}</button></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">이 달에는 레슨이 없어요.</div>'}`;
+}
+
+function scrollGridToday() { const w = document.querySelector('.gridwrap'), t = document.querySelector('.grid th.today'); if (w && t) w.scrollLeft = Math.max(0, t.offsetLeft - 130); }
+
+// ---------- 회원 출석 그래프 ----------
+function mondayOf(s) { const d = parseD(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return ymd(d); }
+function attStats(m) {
+  const held = S.lessons.filter(l => l.mid === m.id && HELD.includes(l.status) && l.status !== 'noshow' && l.date <= TODAY);
+  const w0 = mondayOf(TODAY);
+  const weeks = [7, 6, 5, 4, 3, 2, 1, 0].map(i => { const s = addDays(w0, -7 * i), e = addDays(s, 6); return { s, n: held.filter(l => l.date >= s && l.date <= e).length }; });
+  let streak = 0; const ws = weeks.slice().reverse(); let i = ws[0].n ? 0 : 1; for (; i < ws.length && ws[i].n; i++) streak++;
+  const month = held.filter(l => l.date.startsWith(TODAY.slice(0, 7))).length;
+  const hours = held.reduce((a, l) => a + (+l.dur || 30), 0) / 60;
+  return { weeks, streak, month, hours, total: held.length };
+}
+function attHtml(m) {
+  const A = attStats(m), mx = Math.max(2, ...A.weeks.map(w => w.n));
+  return `<h2>출석 현황</h2><div class="g3"><div class="calc">이번 달<b>${A.month}회</b></div><div class="calc">연속 출석<b>${A.streak}주</b></div><div class="calc">누적<b>${A.hours % 1 ? A.hours.toFixed(1) : A.hours}시간</b></div></div>
+  <div class="bars" style="margin-top:10px">${A.weeks.map((w, i) => `<div class="bc ${i === 7 ? 'now' : ''}"><i style="height:${Math.round(w.n / mx * 100)}%"></i><span>${i === 7 ? '이번주' : md(w.s)}</span><small>${w.n || ''}</small></div>`).join('')}</div>`;
+}
+function openMemberView(id) {
+  const m = mem(id); if (!m) return;
+  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 4);
+  const left = leftOf(m), tot = +m.total || 0, used = Math.max(0, tot - left);
+  const [qt, qa] = quoteList()[Math.floor(Math.random() * quoteList().length)];
+  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님이 보게 될 화면이에요. 캡처해서 보내드려도 좋아요.</p>
+  <div class="hero"><div class="meta">${esc(S.venue?.name || '')} · ${esc(S.coach || '')}</div><div class="big">${esc(m.name)}님, <em>${used}회차</em> 완료!</div>
+  <div class="bar"><i style="width:${tot ? Math.round(used / tot * 100) : 0}%"></i></div><div class="meta">${tot}회 중 ${left}회 남았어요</div></div>
+  <div class="quote in" style="margin:12px 0 0"><span class="q">“${esc(qt)}”</span>${qa ? `<span class="a">${esc(qa)}</span>` : ''}</div>
+  ${attHtml(m)}
+  <h2>다가오는 레슨</h2>${next.length ? `<div class="list">${next.map(l => `<div class="li" style="cursor:default"><span class="t">${md(l.date)}</span><span class="nm">${DAYS[wdOf(l.date)]}요일 ${esc(l.time)}${l.kind === 'makeup' ? '<small>보강</small>' : ''}</span></div>`).join('')}</div>` : '<div class="empty">예정된 레슨이 없어요.</div>'}`);
+}
+
+// ---------- 회원 가입 정보 ----------
+function joinHtml(m) {
+  const J = m?.join || {}, isNew = !m;
+  const days = J.days || [];
+  return `<h2>${isNew ? '가입 정보' : '가입 정보'}</h2>
+  <div class="g2"><div><label for="jSido">지역 (시·도)${isNew ? ' *' : ''}</label><select id="jSido"><option value="">선택</option>${REGIONS.map(r => `<option ${J.sido === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
+  <div><label for="jGu">시·군·구</label><input id="jGu" placeholder="예) 연수구" value="${esc(J.gu || '')}"></div></div>
+  <label>희망 요일</label><div class="chips">${[1, 2, 3, 4, 5, 6, 0].map(d => `<button data-pick="jd${d}" class="${days.includes(d) ? 'on' : ''}">${DAYS[d]}</button>`).join('')}</div>
+  <div class="g2"><div><label for="jTime">희망 시간대</label><select id="jTime">${['', '새벽 (6~9시)', '오전 (9~12시)', '오후 (12~17시)', '저녁 (17~20시)', '야간 (20시~)'].map(t => `<option value="${t}" ${J.time === t ? 'selected' : ''}>${t || '선택'}</option>`).join('')}</select></div>
+  <div><label for="jForm">희망 레슨</label><select id="jForm">${['', '1:1 개인', '2:1 듀엣', '그룹 (테린이반)'].map(t => `<option value="${t}" ${J.form === t ? 'selected' : ''}>${t || '선택'}</option>`).join('')}</select></div></div>
+  <div class="g2"><div><label for="jCareer">테니스 경력</label><select id="jCareer">${['', '처음이에요', '6개월 미만', '6개월~1년', '1~3년', '3년 이상'].map(t => `<option value="${t}" ${J.career === t ? 'selected' : ''}>${t || '선택'}</option>`).join('')}</select></div>
+  <div><label for="jNtrp">NTRP</label><select id="jNtrp">${['', '모름', '1.0~1.5', '2.0', '2.5', '3.0', '3.5', '4.0', '4.5 이상'].map(t => `<option value="${t}" ${J.ntrp === t ? 'selected' : ''}>${t || '선택'}</option>`).join('')}</select></div></div>
+  <label for="jGoal">레슨 목표</label><input id="jGoal" placeholder="예) 랠리 10번 이어가기, 동호회 대회 출전" value="${esc(J.goal || '')}">
+  <label for="jInjury">부상·주의할 점 (선택)</label><input id="jInjury" placeholder="예) 오른쪽 팔꿈치 조심" value="${esc(J.injury || '')}">
+  <label class="ck"><input type="checkbox" id="jAgree" ${J.agree ? 'checked' : ''}> [필수] 개인정보 수집·이용 동의 <small>이름·연락처·지역·레슨 정보, 레슨 관리 목적, 등록 종료 후 1년 보관</small></label>
+  <label class="ck"><input type="checkbox" id="jSms" ${J.sms ? 'checked' : ''}> [선택] 레슨 안내 문자·알림 수신 동의</label>`;
+}
+function readJoin() {
+  const v = id => ($(id)?.value || '').trim();
+  return { sido: v('jSido'), gu: v('jGu'), days: [1, 2, 3, 4, 5, 6, 0].filter(d => document.querySelector(`[data-pick="jd${d}"]`)?.classList.contains('on')),
+    time: v('jTime'), form: v('jForm'), career: v('jCareer'), ntrp: v('jNtrp'), goal: v('jGoal'), injury: v('jInjury'),
+    agree: !!$('jAgree')?.checked, sms: !!$('jSms')?.checked, at: TODAY };
+}
+
+// ---------- 이벤트 ----------
+document.addEventListener('click', e => {
+  const gy = e.target.closest('.gc.cy'); if (gy) setTimeout(() => $('mkDate')?.scrollIntoView({ block: 'center' }), 60);
+  const b = e.target.closest('[data-x]'); if (!b) return;
+  const x = b.dataset.x;
+  if (x === 'wv') { weekView = b.dataset.v; render(); return scrollGridToday(); }
+  if (x === 'gm') { gridOff += +b.dataset.v; return render(); }
+  if (x === 'earn') return openEarn();
+  if (x === 'mview') return openMemberView(b.dataset.id);
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'qSec') { S.qcfg = { ...(S.qcfg || {}), sec: +t.value }; save(); startQuotes(); toast('명언 간격을 바꿨어요'); }
+  if (t.id === 'qCustom') { S.qcfg = { ...(S.qcfg || {}), custom: t.value.split('\n').map(s => s.trim()).filter(Boolean) }; save(); startQuotes(); toast('문구를 저장했어요'); }
+});
+startQuotes();
+render();

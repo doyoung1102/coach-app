@@ -84,11 +84,33 @@ label{display:block;font-size:14px;font-weight:600;color:var(--sub);margin:16px 
 .bar{height:8px;border-radius:4px;background:var(--soft);overflow:hidden;margin:14px 0 6px}.bar i{display:block;height:100%;background:var(--blue);border-radius:4px;transition:width .3s}
 a{color:var(--blue)}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.quote{margin:12px 0 2px;padding:12px 16px;border-radius:16px;background:var(--card);font-size:14px;line-height:1.5;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.04);min-height:46px}
+.quote .q{font-weight:600}.quote .a{display:block;font-size:12px;color:var(--mute);margin-top:2px}
+.quote.in{animation:qin .6s ease}@keyframes qin{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.quote.in{animation:none}}
+button.hero{display:block;width:100%;text-align:left;border:0;font:inherit;color:inherit;cursor:pointer}
+.earn .feed{margin-top:12px;border-top:1px solid var(--line);padding-top:8px;font-size:13px}.earn .feed div{display:flex;justify-content:space-between;gap:8px;padding:3px 0;color:var(--sub)}.earn .feed b{color:var(--blue);font-variant-numeric:tabular-nums}
+.up{color:#1B8A4B}.down{color:#E5484D}
+.seg{display:flex;background:var(--soft);border-radius:12px;padding:4px;margin-top:12px}.seg button{flex:1;min-height:40px;border:0;border-radius:9px;background:transparent;font:inherit;font-weight:600;color:var(--sub);cursor:pointer}.seg button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.legend{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.legend span{font-size:12px;padding:3px 8px;border-radius:8px;font-weight:600}
+.gridwrap{overflow-x:auto;background:var(--card);border-radius:16px;padding:6px 0;-webkit-overflow-scrolling:touch}
+.grid{border-collapse:separate;border-spacing:3px;font-size:12px}.grid th{font-weight:600;color:var(--sub);min-width:40px;text-align:center;line-height:1.2;padding:4px 0}.grid th small{display:block;font-weight:400;color:var(--mute)}
+.grid th.sun,.grid th.sun small{color:#E5484D}.grid th.sat,.grid th.sat small{color:#3182F6}.grid th.today{background:var(--soft);border-radius:8px}
+.grid .nm{position:sticky;left:0;background:var(--card);z-index:1;text-align:left;padding:0 8px;min-width:84px;max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.grid td{padding:0}.gc{width:40px;height:34px;border:0;border-radius:8px;font:inherit;font-size:11px;font-weight:700;cursor:pointer;padding:0;line-height:1.1}.gc sup{font-size:9px}
+.cb{background:#DCEBFF;color:#1559B7}.cg{background:#D8F3E3;color:#17693A}.cg2{background:#EAF8F0;color:#17693A;outline:1px dashed #6CC596}.cp{background:#EEF0F3;color:#6B7684}
+.cy{background:#FFE58A;color:#7A5A00}.cyd{background:#FFF6D6;color:#9A7B1B;outline:1px dashed #E2B93B}.cr{background:#FFD9D9;color:#B4232A}.cx{background:#F2F2F2;color:#A0A0A0;text-decoration:line-through}
+.bars{display:flex;align-items:flex-end;gap:6px;height:130px;background:var(--soft);border-radius:16px;padding:12px 10px 8px}.bc{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;font-size:10px;color:var(--mute);gap:2px}
+.bc i{display:block;width:70%;max-width:26px;min-height:2px;background:#B5D4F4;border-radius:6px 6px 2px 2px}.bc.now i,.bc:last-child i{background:var(--blue)}.bc small{order:-1;font-size:11px;color:var(--ink);font-weight:600}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.g3 .calc{padding:12px}.g3 .calc b{font-size:20px}
+details.fold{margin-top:14px;background:var(--soft);border-radius:16px;padding:12px 14px}details.fold summary{cursor:pointer;font-weight:600}
+label.ck{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:14px;color:var(--ink);font-weight:600}label.ck input{width:20px;height:20px;min-height:0;margin-top:2px;flex:none}label.ck small{display:block;font-weight:400;color:var(--mute);font-size:12px}
 </style>
 </head>
 <body>
 <header><div class="hd">
  <div class="top"><div class="grow"><h1>매치업</h1><p class="sub" id="dateLine"></p></div><span id="syncSt" class="sub"></span></div>
+ <div class="quote" id="quote" aria-live="polite"></div>
  <div class="tiles" id="tiles"></div>
 </div></header>
 <main id="main"></main>
