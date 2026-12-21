@@ -17,7 +17,12 @@
 --line:light-dark(#E5E8EB,#2C2C33);--soft:light-dark(#F2F4F6,#26262C);
 --blue:#3182F6;--blueSoft:light-dark(#E8F3FF,#1B2A40);--green:#03B26C;--greenSoft:light-dark(#E5F8EF,#15302A);
 --orange:#F5871F;--orangeSoft:light-dark(#FFF1E2,#3A2A18);--red:#F04452;--redSoft:light-dark(#FFEBEE,#3A1C20);--gray:light-dark(#6B7684,#9AA3AD);--graySoft:light-dark(#F2F4F6,#2A2A30);
---purple:#7B61FF;--purpleSoft:light-dark(#F0EDFF,#29243F)}
+--purple:#7B61FF;--purpleSoft:light-dark(#F0EDFF,#29243F);
+--redStrong:light-dark(#C8102E,#FF8A8A)}
+/* 햇빛 아래 가독성: 넘겨 쓴 횟수·되돌림은 진한 빨강(흰 바탕 대비 5.9:1), 레슨 시트 안내 줄은 진한 회색 */
+.over,.calc b.over{color:var(--redStrong);font-weight:700}
+.meta.hi{color:var(--sub)}
+.hist{font-size:14px;color:var(--sub)}.hist div{display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Pretendard Variable",Pretendard,system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;letter-spacing:-0.01em;padding-bottom:calc(84px + env(safe-area-inset-bottom))}
 button,input,select,textarea{font:inherit;color:inherit;letter-spacing:inherit}
@@ -74,7 +79,31 @@ label{display:block;font-size:14px;font-weight:600;color:var(--sub);margin:16px 
 .sheet h2#shTitle{font-size:22px}
 @keyframes up{from{transform:translateY(40px);opacity:.6}}@keyframes fade{from{opacity:0}}
 .toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%);background:light-dark(#333D4B,#ECEEF1);color:light-dark(#fff,#191F28);padding:12px 16px;border-radius:16px;display:none;gap:12px;align-items:center;z-index:30;max-width:92vw;font-size:15px;font-weight:500;box-shadow:0 8px 24px rgba(0,0,0,.18)}
-.toast.show{display:flex;animation:up .2s}.toast button{background:none;color:var(--blue);border:0;min-height:32px;padding:0 4px;font-weight:700;font-size:15px}
+.toast.show{display:flex;animation:up .2s}.toast button{flex:none;background:light-dark(#FFFFFF,#191F28);color:light-dark(#191F28,#FFFFFF);border:0;border-radius:12px;min-height:48px;padding:0 18px;font-weight:700;font-size:16px;cursor:pointer}
+.toast{--redStrong:light-dark(#FFB3B3,#B3141F)} /* 토스트 바탕(진한 회색) 위 빨강: 대비 6.5:1 */
+/* 시트가 열려 있으면 화면 맨 아래(시트 안 아래쪽)에. 시트 끝 여백(아래)은 늘 같아서 토스트가 뜨고 사라져도 내용이 움직이지 않는다 */
+.toast.insheet{bottom:calc(12px + env(safe-area-inset-bottom))}
+.sheet .in{padding-bottom:calc(130px + env(safe-area-inset-bottom))}
+.toast{width:max-content}.toast.show{animation:fade .2s}  /* 가운데 정렬 때문에 화면 절반 폭으로 좁아지지 않게 (최대 92vw) */
+body.toasting main{padding-bottom:110px}
+/* 확인 창 (잘못 표기했을 수 있을 때만). 햇빛 아래서도 읽히게 진한 글자, 48px 이상 버튼 */
+.ask{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:35;align-items:center;justify-content:center;padding:16px}
+.ask.open{display:flex}
+.ask .in{background:var(--card);color:var(--ink);border-radius:20px;padding:20px;width:100%;max-width:420px;box-shadow:0 12px 32px rgba(0,0,0,.3)}
+.ask h2{margin:0 0 10px;font-size:19px}
+.ask #askMsg p{margin:0 0 8px;font-size:16px;font-weight:600;color:var(--ink)}
+.ask .acts{display:flex;gap:8px;margin-top:14px}.ask .acts .btn{flex:1;min-height:52px}
+.ask #askCancel{background:var(--soft);color:var(--ink);border:2px solid var(--ink)}
+.ask #askOk{background:light-dark(#C8102E,#FF8A8A);color:light-dark(#fff,#191F28)}
+.ask .fix{width:100%;margin-top:8px;min-height:48px;background:var(--blueSoft);color:var(--blue)}
+.ask .fix[hidden]{display:none}
+/* 기기 저장 실패 안내 (저장 공간 가득 참 등) */
+#saveErr{position:fixed;left:0;right:0;top:0;z-index:40;background:#B3141F;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;font-size:15px;font-weight:600;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#saveErr[hidden]{display:none}#saveErr span{flex:1;min-width:200px}#saveErr button{background:#fff;color:#191F28;border:0;border-radius:12px;min-height:48px;padding:0 16px;font-weight:700;font-size:15px;cursor:pointer}
+/* 좁은 폰(360px)에서도 이름과 상태 배지가 항상 보이게: 이름 칸 최소 폭, 오른쪽은 줄바꿈 */
+.li{grid-template-columns:56px minmax(4.5em,1fr) auto}
+.li .r{flex-wrap:wrap;row-gap:4px}
+.hist small{font-size:13px;color:var(--sub)}
 .dn{display:flex;align-items:center;gap:8px;margin:14px 0 10px}.dn b{flex:1;text-align:center;font-size:17px}
 .dn .btn{min-height:44px;background:var(--card)}
 .tbl{width:100%;border-collapse:collapse;font-size:14px}.tbl td,.tbl th{padding:12px 4px;border-top:1px solid var(--line);text-align:left}.tbl th{font-size:12px;color:var(--mute)}.tbl .num{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
@@ -123,6 +152,12 @@ label.ck{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="shTitle"><div class="in">
  <div class="row"><h2 id="shTitle" class="grow" style="margin:0"></h2><button class="btn" data-close>닫기</button></div>
  <div id="shBody"></div>
+</div></div>
+<div id="saveErr" role="alert" hidden><span>이 기기에 저장하지 못했어요. 저장 공간이 가득 찼을 수 있어요. 지금 백업 파일을 받아 두세요.</span><button data-act="export">백업 파일 받기</button></div>
+<div class="ask" id="ask" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askMsg"><div class="in">
+ <h2 id="askTitle"></h2><div id="askMsg"></div>
+ <div class="acts"><button id="askCancel" class="btn">취소</button><button id="askOk" class="btn">그래도 처리</button></div>
+ <button id="askFix" class="btn fix" hidden></button>
 </div></div>
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastUndo">되돌리기</button></div>
 <script src="config.js"></script>

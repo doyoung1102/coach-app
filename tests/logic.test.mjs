@@ -1,0 +1,332 @@
+// 매치업 핵심 계산 테스트 — 실행: node --test coach-app/tests/
+// 설치할 것 없음 (node 기본 기능 node:test, node:assert 만 사용)
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as L from '../logic.js';
+
+const NOW = new Date(2026, 11, 21, 19, 5).getTime();          // 12/21 19:05 (기기 시계)
+const YESTERDAY_LATE = new Date(2026, 11, 20, 23, 59).getTime();
+const TODAY = '2026-12-21';
+
+let seq = 0;
+const les = (mid, date, time, status = 'plan', extra = {}) => ({ id: 'l' + String(++seq).padStart(3, '0'), mid, date, time, dur: 30, status, ...extra });
+const state = (o = {}) => ({ members: [], lessons: [], payments: [], hist: [], ...o });
+const member = (o = {}) => ({ id: 'm1', name: '김민수', total: 4, base: 0, since: '2026-12-01', rest: '', ...o });
+const json = S => JSON.parse(JSON.stringify(S));
+
+// ---------- 1. 회차를 기록에서 다시 계산 ----------
+test('늦게 처리해도 회차가 날짜순으로 맞다 (월요일 깜빡, 수요일 먼저 진행)', () => {
+  const m = member({ base: 2 });
+  const mon = les('m1', '2026-12-14', '19:00'), wed = les('m1', '2026-12-16', '19:00');
+  const S = state({ members: [m], lessons: [mon, wed] });
+  L.applyStatus(S, wed, 'ok', undefined, { now: NOW });
+  assert.equal(L.numOf(S, m, wed), 3);
+  L.applyStatus(S, mon, 'ok', undefined, { now: NOW + 1 });
+  assert.equal(L.numOf(S, m, mon), 3);
+  assert.equal(L.numOf(S, m, wed), 4);
+});
+
+test('중간 레슨을 예정으로 되돌리면 뒤 레슨 회차가 당겨진다', () => {
+  const m = member();
+  const a = les('m1', '2026-12-02', '19:00', 'ok'), b = les('m1', '2026-12-09', '19:00', 'ok'), c = les('m1', '2026-12-16', '19:00', 'ok');
+  const S = state({ members: [m], lessons: [a, b, c] });
+  assert.deepEqual([a, b, c].map(l => L.numOf(S, m, l)), [1, 2, 3]);
+  L.applyStatus(S, b, 'plan', undefined, { now: NOW });
+  assert.equal(L.numOf(S, m, b), null);            // 예정은 회차 없음
+  assert.equal(L.numOf(S, m, c), 2);
+});
+
+test('저장된 l.num이 틀려도(옛 데이터) 이번 등록분은 다시 계산해서 보인다', () => {
+  const m = member();
+  const a = les('m1', '2026-12-02', '19:00', 'ok', { num: 3 }), b = les('m1', '2026-12-09', '19:00', 'ok', { num: 3 });
+  const S = state({ members: [m], lessons: [a, b] });
+  assert.equal(L.numOf(S, m, a), 1);
+  assert.equal(L.numOf(S, m, b), 2);
+  assert.equal(a.num, 3);                           // 원래 값은 지우지 않는다
+});
+
+test('같은 날 같은 시간 레슨 두 개도 회차가 겹치지 않는다', () => {
+  const m = member();
+  const a = les('m1', '2026-12-02', '19:00', 'ok'), b = les('m1', '2026-12-02', '19:00', 'ok');
+  const S = state({ members: [m], lessons: [b, a] });
+  assert.notEqual(L.numOf(S, m, a), L.numOf(S, m, b));
+  assert.deepEqual([L.numOf(S, m, a), L.numOf(S, m, b)].sort(), [1, 2]);
+});
+
+test('휴강 레슨은 차감하지 않고 그 자리의 다음 회차를 보인다', () => {
+  const m = member();
+  const a = les('m1', '2026-12-02', '19:00', 'ok'), b = les('m1', '2026-12-09', '19:00', 'off', { why: '우천' }), c = les('m1', '2026-12-16', '19:00', 'ok');
+  const S = state({ members: [m], lessons: [a, b, c] });
+  assert.equal(L.numOf(S, m, b), 2);
+  assert.equal(L.numOf(S, m, c), 2);
+  assert.equal(L.usedOf(S, m), 2);
+});
+
+test('재등록: 이전 등록분 회차는 그대로, 새 등록분은 1회차부터', () => {
+  const m = member({ since: '2026-12-01' });
+  const a = les('m1', '2026-12-02', '19:00', 'ok'), b = les('m1', '2026-12-09', '19:00', 'ok');
+  const today = les('m1', TODAY, '10:00', 'ok');     // 결제한 날 이미 진행 → 이전 등록분(pre)
+  const next = les('m1', '2026-12-23', '19:00');
+  const S = state({ members: [m], lessons: [a, b, today, next] });
+  // app.js renew와 같은 순서: 회차 고정 → pre 표시 → 시작일 바꾸기
+  L.freezeNums(S, m);
+  today.pre = true;
+  Object.assign(m, { since: TODAY, base: 0, total: 4 });
+  assert.deepEqual([a, b, today].map(l => L.numOf(S, m, l)), [1, 2, 3]);
+  assert.equal(L.usedOf(S, m), 0);
+  L.applyStatus(S, next, 'ok', undefined, { now: NOW });
+  assert.equal(L.numOf(S, m, next), 1);
+  assert.deepEqual([a, b, today].map(l => L.numOf(S, m, l)), [1, 2, 3]);
+});
+
+test('버그 수정: pre 레슨의 상태를 다시 바꿔도 새 등록분에 섞이지 않는다', () => {
+  const m = member({ since: TODAY });
+  const p = les('m1', TODAY, '10:00', 'ok', { pre: true, num: 4 });
+  const S = state({ members: [m], lessons: [p] });
+  assert.equal(L.usedOf(S, m), 0);
+  L.applyStatus(S, p, 'plan', undefined, { now: NOW });
+  L.applyStatus(S, p, 'ok', undefined, { now: NOW + 1 });
+  assert.equal(p.pre, true);
+  assert.equal(L.usedOf(S, m), 0);
+  assert.equal(L.numOf(S, m, p), 4);
+});
+
+// ---------- 2. 넘겨 쓴 횟수 ----------
+test('등록 횟수를 넘기면 코치용은 음수, 회원용은 0', () => {
+  const m = member({ total: 4 });
+  const ls = [2, 9, 16, 17, 18].map(d => les('m1', `2026-12-${String(d).padStart(2, '0')}`, '19:00', 'ok'));
+  const S = state({ members: [m], lessons: ls });
+  assert.equal(L.usedOf(S, m), 5);
+  assert.equal(L.leftRaw(S, m), -1);
+  assert.equal(L.leftOf(S, m), 0);
+  assert.equal(L.needRenew(S, m), true);           // 음수여도 재등록 대상
+  assert.equal(L.numOf(S, m, ls[4]), 5);
+});
+
+test('남은 0도 재등록 대상, 선결제가 있으면 제외 (기존 기준 유지)', () => {
+  const m = member({ total: 2 });
+  const S = state({ members: [m], lessons: [les('m1', '2026-12-02', '19:00', 'ok'), les('m1', '2026-12-03', '19:00', 'noshow')] });
+  assert.equal(L.leftRaw(S, m), 0);
+  assert.equal(L.needRenew(S, m), true);
+  S.payments.push({ mid: 'm1', date: '2026-12-05', next: true });
+  assert.equal(L.needRenew(S, m), false);
+});
+
+// ---------- 3. 1회차 결제 표시 ----------
+test('1회차 옆 결제날·결제수단', () => {
+  const m = member({ since: '2026-12-21' });
+  const first = les('m1', '2026-12-21', '19:00', 'ok'), second = les('m1', '2026-12-24', '19:00', 'ok');
+  const S = state({ members: [m], lessons: [first, second], payments: [{ mid: 'm1', date: '2026-12-21', how: '카드' }] });
+  assert.equal(L.payMark(S, m, first), '12/21 카');
+  assert.equal(L.payMark(S, m, second), '');
+  S.payments[0].how = '입금';
+  assert.equal(L.payMark(S, m, first), '12/21 입');
+  S.payments[0].how = '불러오기';
+  assert.equal(L.payMark(S, m, first), '12/21');  // 수단을 지어내지 않는다
+  S.payments = [{ mid: 'm1', date: '2026-12-21', how: '선결제', next: true }];
+  assert.equal(L.payMark(S, m, first), '');        // 선결제는 등록분 시작 결제가 아님
+  S.payments = [];
+  assert.equal(L.payMark(S, m, first), '');
+});
+
+test('1회차 결제 표시: 노쇼는 붙고, 예정·휴강은 안 붙고, 조정값이 있으면 그 다음 첫 레슨에 붙는다', () => {
+  const m = member({ since: '2026-12-21' });
+  const l = les('m1', '2026-12-21', '19:00', 'noshow');
+  const S = state({ members: [m], lessons: [l], payments: [{ mid: 'm1', date: '2026-12-21', how: '카드' }] });
+  assert.equal(L.payMark(S, m, l), '12/21 카');
+  l.status = 'off';
+  assert.equal(L.payMark(S, m, l), '');
+  l.status = 'plan';
+  assert.equal(L.payMark(S, m, l), '');
+  l.status = 'ok'; m.base = 3;                       // 조정 3회 → 이번 등록분 첫 레슨은 4회차, 거기에 붙는다
+  assert.equal(L.numOf(S, m, l), 4);
+  assert.equal(L.payMark(S, m, l), '12/21 카');
+});
+
+// ---------- 4. 잠금 ----------
+test('잠금: 오늘 처리한 기록은 열림, 처리한 날이 지나면 잠김', () => {
+  const l = les('m1', '2026-12-14', '19:00', 'ok', { at: NOW });
+  assert.equal(L.isLocked(l, TODAY), false);       // 지난주 레슨이어도 오늘 처리했으면 열림
+  l.at = YESTERDAY_LATE;
+  assert.equal(L.procDay(l), '2026-12-20');
+  assert.equal(L.isLocked(l, TODAY), true);
+  assert.equal(L.isLocked(l, '2026-12-20'), false);
+});
+
+test('잠금: 처리 시각이 없는 옛 레슨은 레슨 날짜를 처리한 날로 본다', () => {
+  assert.equal(L.isLocked(les('m1', '2026-12-20', '19:00', 'ok'), TODAY), true);
+  assert.equal(L.isLocked(les('m1', TODAY, '19:00', 'ok'), TODAY), false);
+});
+
+test('잠금: 예정 레슨과 그룹반 레슨은 잠그지 않는다', () => {
+  assert.equal(L.isLocked(les('m1', '2026-12-01', '19:00', 'plan'), TODAY), false);
+  assert.equal(L.isLocked({ id: 'g', gid: 'g1', date: '2026-12-01', time: '10:00', status: 'ok' }, TODAY), false);
+});
+
+test('처리 시각: 처리하면 저장, 예정으로 되돌리면 지움, 모든 상태에 저장', () => {
+  const m = member();
+  const l = les('m1', '2026-12-14', '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  for (const [st, why] of [['ok'], ['noshow'], ['miss', '부상'], ['off', '우천']]) {
+    L.applyStatus(S, l, st, why, { now: NOW });
+    assert.equal(l.at, NOW, st);
+    L.applyStatus(S, l, 'plan', undefined, { now: NOW });
+    assert.equal(l.at, undefined);
+  }
+});
+
+test('지난 기록 고치기로 바꾸면 처리한 날이 오늘이 되어 다시 열린다', () => {
+  const m = member();
+  const l = les('m1', '2026-12-14', '19:00', 'ok', { at: YESTERDAY_LATE });
+  const S = state({ members: [m], lessons: [l] });
+  assert.equal(L.isLocked(l, TODAY), true);
+  L.applyStatus(S, l, 'noshow', undefined, { via: 'fix', now: NOW });
+  assert.equal(L.isLocked(l, TODAY), false);
+  assert.equal(S.hist.at(-1).via, 'fix');
+});
+
+// ---------- 6. 기록 ----------
+test('기록: 처리와 되돌림이 한 줄씩 쌓인다', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  L.applyStatus(S, l, 'ok', undefined, { now: NOW - 60000 });
+  L.applyStatus(S, l, 'plan', undefined, { now: NOW });
+  assert.equal(S.hist.length, 2);
+  assert.deepEqual(S.hist.map(e => [e.from, e.to, e.k]), [['plan', 'ok', 'proc'], ['ok', 'plan', 'undo']]);
+  const top = L.histOf(S, l.id).map(L.histLine)[0];  // 최신순
+  assert.deepEqual(top, { when: '12/21 19:05', change: '진행 → 예정', kind: '되돌림', left: '남은 3 → 4', via: '' });
+});
+
+test('기록 종류: 차감 상태에서 차감 안 되는 상태로 가면 되돌림', () => {
+  assert.equal(L.kindOf('ok', 'miss'), 'undo');
+  assert.equal(L.kindOf('noshow', 'off'), 'undo');
+  assert.equal(L.kindOf('ok', 'noshow'), 'proc');
+  assert.equal(L.kindOf('plan', 'ok'), 'proc');
+  assert.equal(L.kindOf('miss', 'ok'), 'proc');
+  assert.equal(L.kindOf('miss', 'plan'), 'undo');
+  assert.equal(L.kindOf('ok', 'del'), 'undo');
+});
+
+test('같은 버튼을 두 번 눌러도 한 번만 처리되고 기록도 한 줄', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  assert.ok(L.applyStatus(S, l, 'ok', undefined, { now: NOW }));
+  assert.equal(L.applyStatus(S, l, 'ok', undefined, { now: NOW + 1000 }), null);
+  assert.equal(S.hist.length, 1);
+  assert.equal(l.at, NOW);                          // 처리 시각도 그대로
+  assert.equal(L.usedOf(S, m), 1);
+});
+
+test('휴강 사유만 바꿔도 기록된다', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  L.applyStatus(S, l, 'miss', '사정', { now: NOW });
+  L.applyStatus(S, l, 'miss', '부상', { now: NOW + 1 });
+  assert.equal(S.hist.length, 2);
+  assert.equal(L.histLine(S.hist[1]).change, '회원 휴강(사정) → 회원 휴강(부상)');
+});
+
+test('토스트 되돌리기(restoreLesson)도 되돌림으로 기록되고 레슨은 원래대로', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  const prev = L.applyStatus(S, l, 'ok', undefined, { now: NOW });
+  L.restoreLesson(S, l, prev, { now: NOW + 1000 });
+  assert.equal(l.status, 'plan');
+  assert.equal(l.at, undefined);
+  assert.equal(L.usedOf(S, m), 0);
+  assert.deepEqual(S.hist.map(e => [e.from, e.to, e.k, e.via]), [['plan', 'ok', 'proc', undefined], ['ok', 'plan', 'undo', 'undo']]);
+});
+
+test('모두 진행과 그 되돌리기도 레슨마다 기록된다', () => {
+  const m1 = member(), m2 = member({ id: 'm2', name: '박지훈' });
+  const a = les('m1', TODAY, '18:00'), b = les('m2', TODAY, '19:00');
+  const S = state({ members: [m1, m2], lessons: [a, b] });
+  const prevs = [a, b].map(l => [l, L.applyStatus(S, l, 'ok', undefined, { via: 'all', now: NOW })]);
+  for (const [l, p] of prevs) L.restoreLesson(S, l, p, { now: NOW + 1 });
+  assert.equal(S.hist.length, 4);
+  assert.deepEqual(S.hist.map(e => e.via), ['all', 'all', 'undo', 'undo']);
+});
+
+test('진행 레슨을 삭제해도 기록과 삭제 사실이 남는다', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  L.applyStatus(S, l, 'ok', undefined, { now: NOW });
+  const i = L.deleteLesson(S, l, { now: NOW + 1 });
+  assert.equal(S.lessons.includes(l), false);
+  const h = L.histOf(S, l.id);
+  assert.equal(h.length, 2);
+  assert.deepEqual([h[0].from, h[0].to, h[0].k, h[0].l0, h[0].l1], ['ok', 'del', 'undo', 3, 4]);
+  assert.equal(L.usedOf(S, m), 0);
+  L.undeleteLesson(S, l, i, { now: NOW + 2 });      // 삭제 되돌리기
+  assert.equal(L.histOf(S, l.id)[0].ev, 'undel');
+  assert.equal(L.usedOf(S, m), 1);
+});
+
+test('예정 레슨 삭제도 기록한다', () => {
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [member()], lessons: [l] });
+  L.deleteLesson(S, l, { now: NOW });
+  assert.equal(S.hist.length, 1);
+  assert.equal(S.hist[0].ev, 'del');
+});
+
+test('그룹반 레슨은 기록하지 않는다 (명세 밖)', () => {
+  const g = { id: 'g1l', gid: 'g1', date: TODAY, time: '10:00', status: 'plan' };
+  const S = state({ lessons: [g] });
+  L.applyStatus(S, g, 'ok', undefined, { now: NOW });
+  assert.equal(g.status, 'ok');
+  assert.equal(S.hist.length, 0);
+});
+
+// ---------- 기존 데이터 호환 ----------
+test('옛 데이터(hist 없음, at 없음, num·pre 있음)를 불러와도 남은 횟수가 바뀌지 않는다', () => {
+  // 이번 업데이트 전 앱이 저장한 모양 그대로
+  const old = {
+    members: [{ id: 'm1', name: '김민수', total: 4, base: 1, since: '2026-12-01' }],
+    lessons: [
+      { id: 'a', mid: 'm1', date: '2026-11-25', time: '19:00', status: 'ok', num: 4 },          // 이전 등록분
+      { id: 'b', mid: 'm1', date: '2026-12-01', time: '10:00', status: 'ok', num: 5, pre: true }, // 재등록한 날 이전 등록분
+      { id: 'c', mid: 'm1', date: '2026-12-02', time: '19:00', status: 'ok', num: 2 },
+      { id: 'd', mid: 'm1', date: '2026-12-09', time: '19:00', status: 'noshow', num: 2 },     // 옛 버그로 겹친 숫자
+      { id: 'e', mid: 'm1', date: '2026-12-16', time: '19:00', status: 'plan' },
+    ],
+    payments: [],
+  };
+  const S = { hist: [], ...json(old) };              // app.js load()와 같은 방식 ({...blank(), ...저장된 것})
+  const m = S.members[0];
+  assert.equal(L.usedOf(S, m), 3);                    // base 1 + c, d
+  assert.equal(L.leftRaw(S, m), 1);
+  const by = id => S.lessons.find(l => l.id === id);
+  assert.equal(L.numOf(S, m, by('a')), 4);            // 이전 등록분은 저장된 숫자
+  assert.equal(L.numOf(S, m, by('b')), 5);
+  assert.equal(L.numOf(S, m, by('c')), 2);
+  assert.equal(L.numOf(S, m, by('d')), 3);            // 겹친 숫자는 바로잡혀 보임
+  assert.equal(L.isLocked(by('c'), TODAY), true);     // at 없음 → 레슨 날짜 기준
+  // 원본 필드는 그대로
+  assert.deepEqual(S.lessons.map(l => l.num), [4, 5, 2, 2, undefined]);
+});
+
+test('hist 배열이 아예 없는 상태에서도 기록이 시작된다', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = { members: [m], lessons: [l], payments: [] };
+  L.applyStatus(S, l, 'ok', undefined, { now: NOW });
+  assert.equal(S.hist.length, 1);
+  assert.deepEqual(L.histOf({ lessons: [] }, 'x'), []);
+});
+
+test('기록은 백업(JSON)으로 저장했다 불러와도 그대로', () => {
+  const m = member();
+  const l = les('m1', TODAY, '19:00');
+  const S = state({ members: [m], lessons: [l] });
+  L.applyStatus(S, l, 'off', '우천', { via: 'rain', now: NOW });
+  const back = json(S);
+  assert.deepEqual(back.hist, S.hist);
+  assert.equal(back.lessons[0].at, NOW);
+  assert.equal(L.isLocked(back.lessons[0], TODAY), false);
+});
