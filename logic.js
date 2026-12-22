@@ -362,6 +362,11 @@ export function histLine(e) {
   else if (ev === 'prepayUndo') { change = '선결제 기록 취소 (결제 기록 삭제)'; kind = '되돌림'; }
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;
   else if (ev === 'mdel') change = '회원 삭제';
+  // 동기화 (sync.js). 이름·전화번호는 기록에 없다
+  else if (ev === 'sync') change = '다른 기기 내용과 합침';
+  else if (ev === 'syncPick') { change = `동기화: ${e.pick || (e.side === 'mine' ? '이 기기' : '다른 기기')} 쪽 고름${e.del ? ' (삭제)' : ''}${e.dropped?.length ? ` · 고르지 않은 쪽 결제 ${e.dropped.length}건 (${e.dropped.map(p => `${md(p.date)} ${p.how || ''} ${Math.round(+p.amt || 0).toLocaleString('ko-KR')}원`.replace(/\s+/g, ' ')).join(', ')})` : ''}`; }
+  else if (ev === 'import') change = '파일 불러오기';
+  else if (ev === 'restore') change = '이전 상태 되살림';
   else change = ev;
   const left = e.l0 != null && e.l1 != null && e.l0 !== e.l1 ? `남은 ${e.l0} → ${e.l1}` : '';
   const via = ev === 'st' && e.via ? VIA_LABEL[e.via] || '' : (ev === 'drop' ? VIA_LABEL[e.via] || '' : '');

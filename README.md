@@ -17,6 +17,29 @@
 2. `supabase.sql` 파일 내용을 전부 복사해서 붙여넣기 → **Run**
 3. "Success"가 나오면 끝
 
+### 1-2. 폰·PC 동기화 덮어쓰기 방지 (2단계, 한 번만)
+1. 먼저 폰과 PC **각각**에서 더보기 → "백업 파일 받기", Supabase Table Editor에서 `coach_state`를 CSV로 내보내기
+2. SQL Editor에 `supabase-sync.sql` 내용을 전부 붙여넣고 **Run** (여러 번 실행해도 안전해요. 처음 설치라면 `supabase.sql`에 이미 들어 있어요)
+3. 새 앱을 올린 뒤 폰·PC에서 앱을 다시 열고, 더보기 → 계정 · 동기화에 "앱 coach-v13 · 서버 버전 확인: 켜짐"이 보이는지 확인
+   - SQL 실행 직후 아직 옛 앱인 기기는 "저장 실패(다시 시도)"가 떠요. 정상이며 기기에는 저장돼 있다가 새 앱에서 합쳐져요.
+
+### 1-3. 비밀번호 재설정 메일이 앱으로 돌아오게 (한 번만)
+1. 왼쪽 메뉴 **Authentication → URL Configuration**
+2. **Site URL**과 **Redirect URLs**에 앱 주소(예: `https://아이디.github.io/coach-app/`)를 넣고 Save
+3. 로그인 화면의 "비밀번호를 잊었어요" → 메일의 링크 → 앱에서 새 비밀번호를 두 번 넣으면 끝
+
+### 1-4. 이번 업데이트 할 때 (계정별 저장, coach-v13)
+- **업데이트는 원래 쓰던 계정으로 로그인된 상태에서** 앱을 다시 여세요. 이 기기에 있던 데이터가 그 계정 것으로 옮겨져요(먼저 복사해 두고 확인한 뒤 옮기므로 지워지지 않아요).
+- 저장 공간이 부족하면 위쪽에 빨간 안내가 떠요. 데이터는 그대로이고 전처럼 저장돼요. "백업 파일 받기"를 눌러 두세요.
+
+### 1-5. 이미 섞인 계정 정리 (옛 앱에서 다른 계정으로 가입해 본 적이 있을 때만)
+옛 앱은 로그아웃 후 다른 계정으로 가입하면 앞 계정 회원이 새 계정 클라우드에 올라갔어요. 새 버전은 더 섞지 않지만, 이미 올라간 것은 남아 있어요.
+1. 먼저 원래 계정으로 로그인한 상태에서 더보기 → "백업 파일 받기"
+2. Supabase 대시보드 → **Table Editor → coach_state**에서 시험으로 만든 계정의 줄(user_id)을 확인하고, 그 줄만 지우기 (원래 계정 줄은 지우지 않기)
+3. **Authentication → Users**에서 시험 계정 삭제
+4. 그 기기에서 시험 계정으로 다시 로그인하지 않기. 원래 계정으로 로그인한 채 앱을 다시 열면 끝
+(어느 줄이 원래 계정인지 모르겠으면 지우지 말고 개발부에 물어보세요)
+
 ### 2. 이메일 인증 끄기 (혼자 쓰니까 간단하게)
 1. 왼쪽 메뉴 **Authentication → Sign In / Providers → Email**
 2. **Confirm email** 끄기 → Save
@@ -26,7 +49,7 @@
 2. 이름: `coach-app`, **Public** 선택 → Create repository
 3. "uploading an existing file" 링크 클릭
 4. 이 폴더의 파일을 전부 끌어다 놓기
-   - index.html, app.js, config.js, sw.js, manifest.webmanifest, icon-192.png, icon-512.png, supabase.sql, README.md
+   - index.html, app.js, logic.js, sync.js, account.js, config.js, sw.js, manifest.webmanifest, icon-192.png, icon-512.png, supabase.sql, supabase-sync.sql, README.md
    - **coach-seed.json(회원 데이터)은 절대 올리지 마세요**
 5. 아래 **Commit changes**
 6. 저장소 **Settings → Pages** → Source: **Deploy from a branch**, Branch: **main / (root)** → Save

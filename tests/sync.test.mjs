@@ -1,0 +1,1058 @@
+// 폰·PC 동기화 합치기 테스트 (docs/spec/sync.md "테스트로 보장할 시나리오" 1~43)
+// 실행: node --test tests/
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as L from '../logic.js';
+import * as Y from '../sync.js';
+
+const clone = x => JSON.parse(JSON.stringify(x));
+const T0 = new Date(2026, 11, 22, 9, 0).getTime();
+let tick = 0;
+const now = () => T0 + (++tick) * 1000;
+const PHONE1 = '01011112222', PHONE2 = '01033334444';
+const P4 = { k: 'p4', n: '평일 1:1 · 4회', c: 4, f: 200000, type: 'regular' };
+const P8 = { k: 'p8', n: '평일 1:1 · 8회', c: 8, f: 350000, type: 'regular' };
+const les = (id, mid, date, status = 'plan', extra = {}) => ({ id, mid, date, time: '19:00', dur: 30, status, slotId: mid === 'm1' ? 's1' : 's2', ...extra });
+
+// 기준본: m1 (4회, a1 진행 → 남은 3), m2 (8회, b1 진행·b2 노쇼 → 남은 6), 그룹반 g1
+function baseState(o = {}) {
+  return {
+    v: 1, coach: '코치', venue: { name: '코트', lesson: '' }, products: [clone(P4), clone(P8)], discounts: [], pay: { mode: 'rate', rate: 50, hourly: 0 }, wait: [],
+    members: [
+      { id: 'm1', name: '김민수', phone: PHONE1, total: 4, base: 0, since: '2026-12-01', plan: 'p4', rest: '', memo: '' },
+      { id: 'm2', name: '박지은', phone: PHONE2, total: 8, base: 0, since: '2026-12-01', plan: 'p8', rest: '' }],
+    slots: [{ id: 's1', mid: 'm1', day: 2, time: '19:00', dur: 30 }, { id: 's2', mid: 'm2', day: 3, time: '19:00', dur: 30 }],
+    groups: [{ id: 'g1', name: '테린이반', day: 6, time: '10:00', cap: 8, people: [{ name: '가', total: 4, base: 0, since: '2026-12-01', abs: [], mk: [] }] }],
+    lessons: [
+      les('a1', 'm1', '2026-12-01', 'ok', { at: T0 - 9e8, num: 1 }), les('a2', 'm1', '2026-12-08'), les('a3', 'm1', '2026-12-15'), les('a4', 'm1', '2026-12-22'), les('a5', 'm1', '2026-12-29'),
+      les('b1', 'm2', '2026-12-02', 'ok', { at: T0 - 9e8, num: 1 }), les('b2', 'm2', '2026-12-09', 'noshow', { at: T0 - 8e8, num: 2 }), les('b3', 'm2', '2026-12-16'), les('b4', 'm2', '2026-12-23'),
+      { id: 'gl1', gid: 'g1', date: '2026-12-26', time: '10:00', dur: 50, status: 'plan', slotId: 'sg1' }],
+    payments: [{ id: 'pay1', mid: 'm1', date: '2026-12-01', how: '카드', plan: 'p4', amt: 200000, start: '2026-12-01' }, { id: 'pay2', mid: 'm2', date: '2026-12-01', how: '입금', plan: 'p8', amt: 350000, start: '2026-12-01' }],
+    hist: [{ t: T0 - 9e8, ev: 'st', lid: 'a1', mid: 'm1', from: 'plan', to: 'ok', k: 'proc', l0: 4, l1: 3 }],
+    gen: ['2026-12'], owner: 'u1', dev: 'devA', devName: 'PC', savedAt: T0 - 1000, ...o
+  };
+}
+// 기준본에서 두 기기가 각자 고친다
+function trio(o) { const base = baseState(o); return { base, mine: Object.assign(clone(base), { dev: 'devP', devName: '폰' }), theirs: clone(base) }; }
+const mem = (S, id) => S.members.find(m => m.id === id);
+const les1 = (S, id) => S.lessons.find(l => l.id === id);
+const left = (S, id) => L.leftRaw(S, mem(S, id));
+const edit = (S, t = now()) => { S.savedAt = t; return t; };
+// 내용 비교: 목록은 id 순으로 정렬, 기기 칸(dev·devName)·저장 시각 제외
+function canon(d, drop = ['dev', 'devName', 'savedAt', 'owner']) {
+  const o = clone(d); for (const k of drop) delete o[k];
+  for (const k of ['members', 'lessons', 'payments', 'slots', 'groups']) if (o[k]) o[k].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  if (o.products) o.products.sort((a, b) => String(a.k).localeCompare(String(b.k)));
+  if (o.hist) o.hist = Y.unionHist(o.hist);
+  return Y.stable(o);
+}
+const keys = r => r.conflicts.map(c => c.key);
+
+// ================= 기본 =================
+test('1. 양쪽이 기준본과 같음 → 결과 = 기준본, 충돌 없음', () => {
+  const { base, mine, theirs } = trio();
+  const r = Y.merge(base, mine, theirs);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(canon(r.data), canon(base));
+});
+
+test('2. 한쪽만 바뀜 → 결과 = 바뀐 쪽 (이 기기 쪽만 / 다른 기기 쪽만)', () => {
+  for (const which of ['mine', 'theirs']) {
+    const t = trio(), S = t[which];
+    L.applyStatus(S, les1(S, 'a2'), 'ok', null, { now: edit(S) });
+    L.recordPrepay(S, mem(S, 'm2'), { plan: 'p8', how: '카드', amt: 350000, today: '2026-12-22', now: now() });
+    S.venue.name = '새 코트';
+    const r = Y.merge(t.base, t.mine, t.theirs);
+    assert.deepEqual(r.conflicts, [], which);
+    assert.equal(canon(r.data), canon(S), which);
+  }
+});
+
+function busyTrio() {
+  const t = trio();
+  L.applyStatus(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine) });
+  t.mine.pay.rate = 60;
+  L.recordPrepay(t.theirs, mem(t.theirs, 'm2'), { plan: 'p8', how: '카드', amt: 350000, today: '2026-12-22', now: edit(t.theirs) });
+  t.theirs.pay.rate = 40; t.theirs.venue.name = 'PC 코트';
+  t.theirs.lessons.push({ id: 'lt9', mid: 'm2', date: '2027-01-06', time: '19:00', dur: 30, status: 'plan', kind: 'extra' });
+  return t;
+}
+test('3. 같은 입력으로 두 번 합치면 결과가 똑같고, 이 기기·다른 기기를 바꿔 넣어도 내용이 같다', () => {
+  const t = busyTrio();
+  const r1 = Y.merge(t.base, t.mine, t.theirs, { owner: 'u1', dev: 'devP', devName: '폰' });
+  const r2 = Y.merge(t.base, t.mine, t.theirs, { owner: 'u1', dev: 'devP', devName: '폰' });
+  assert.deepEqual(r1.data, r2.data);
+  const sw = Y.merge(t.base, t.theirs, t.mine, { owner: 'u1' });
+  assert.equal(canon(r1.data), canon(sw.data));
+  assert.equal(r1.data.pay.rate, 40);                        // 다른 기기 쪽 savedAt이 나중
+  // 2자 비교도 같은 결과
+  assert.equal(canon(Y.merge(null, t.mine, t.theirs).data), canon(Y.merge(null, t.theirs, t.mine).data));
+});
+
+test('4. 옛 형식 데이터(owner·dev·hist·gen 칸 없음)도 오류 없이 합친다', () => {
+  const t = trio();
+  for (const S of [t.base, t.mine, t.theirs]) for (const k of ['owner', 'dev', 'devName', 'hist', 'gen', 'savedAt', 'groups', 'wait']) delete S[k];
+  t.mine.lessons.find(l => l.id === 'a2').status = 'ok';
+  for (const r of [Y.merge(t.base, t.mine, t.theirs), Y.merge(null, t.mine, t.theirs), Y.merge(null, null, t.theirs), Y.merge(undefined, t.mine, {})]) {
+    assert.ok(Array.isArray(r.data.hist)); assert.ok(Array.isArray(r.data.gen)); assert.ok(Array.isArray(r.data.members));
+  }
+  assert.equal(les1(Y.merge(t.base, t.mine, t.theirs).data, 'a2').status, 'ok');
+});
+
+// ================= 기록(hist) =================
+test('5. 양쪽에 다른 기록이 추가됨 → 모두 남고, 기준본 기록은 하나만, 시각순', () => {
+  const t = trio();
+  L.applyStatus(t.theirs, les1(t.theirs, 'a3'), 'ok', null, { now: edit(t.theirs) });
+  L.applyStatus(t.mine, les1(t.mine, 'b3'), 'noshow', null, { now: edit(t.mine) });
+  L.applyStatus(t.theirs, les1(t.theirs, 'b4'), 'ok', null, { now: edit(t.theirs) });
+  const h = Y.merge(t.base, t.mine, t.theirs).data.hist;
+  assert.equal(h.length, 4);
+  assert.equal(h.filter(e => e.lid === 'a1').length, 1);
+  assert.deepEqual(h.map(e => e.lid), ['a1', 'a3', 'b3', 'b4']);
+  for (let i = 1; i < h.length; i++) assert.ok(h[i - 1].t <= h[i].t);
+});
+
+test('6. 같은 ms에 내용이 다른 기록 두 줄 → 둘 다 남는다', () => {
+  const t = trio(), ms = now();
+  t.mine.hist.push({ t: ms, ev: 'base', mid: 'm1', from: 1, to: 2 });
+  t.theirs.hist.push({ t: ms, ev: 'base', mid: 'm1', from: 1, to: 3 });
+  const h = Y.merge(t.base, t.mine, t.theirs).data.hist;
+  assert.equal(h.filter(e => e.t === ms).length, 2);
+});
+
+test('7. 칸 순서만 다른 같은 기록 → 하나로', () => {
+  const t = trio(), ms = now();
+  t.mine.hist.push({ t: ms, ev: 'total', mid: 'm1', from: 4, to: 8 });
+  t.theirs.hist.push({ to: 8, from: 4, mid: 'm1', ev: 'total', t: ms });
+  assert.equal(Y.histKey(t.mine.hist.at(-1)), Y.histKey(t.theirs.hist.at(-1)));
+  assert.equal(Y.merge(t.base, t.mine, t.theirs).data.hist.filter(e => e.t === ms).length, 1);
+  assert.equal(Y.merge(null, t.mine, t.theirs).data.hist.filter(e => e.t === ms).length, 1);
+});
+
+// 같은 회원(m1) 재등록을 양쪽에서 다르게. 다른 기기는 재등록 전에 a3를 진행 처리
+function renewBoth() {
+  const t = trio();
+  L.applyStatus(t.theirs, les1(t.theirs, 'a3'), 'ok', null, { now: edit(t.theirs) });
+  const tTok = L.startRenew(t.theirs, mem(t.theirs, 'm1'), { p: P4, how: '입금', amt: 200000, today: '2026-12-20', now: now() });
+  edit(t.mine);
+  const mTok = L.startRenew(t.mine, mem(t.mine, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: now() });
+  return { ...t, tPay: tTok.pay.id, mPay: mTok.pay.id };
+}
+test('8. 어떤 경우에도(충돌 고르기 포함) 결과 기록 수 ≥ 양쪽 기록 합집합 수, 고르기 뒤 syncPick', () => {
+  const t = renewBoth();
+  const u = Y.unionHist(t.mine.hist, t.theirs.hist).length;
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.ok(r.data.hist.length >= u);
+  for (const side of ['mine', 'theirs']) {
+    const d = Y.applyPicks(r, { 'm:m1': side }, { now: now() });
+    assert.ok(d.hist.length >= u + 1);
+    const e = d.hist.find(x => x.ev === 'syncPick');
+    assert.equal(e.mid, 'm1'); assert.equal(e.side, side);
+    assert.equal(e.pick, side === 'mine' ? '폰' : 'PC');
+  }
+  assert.ok(Y.merge(null, t.mine, t.theirs).data.hist.length >= u);
+});
+
+// ================= 레슨 =================
+test('9. 폰 오프라인 레슨 3건 진행 + PC에서 다른 회원 재등록 → 모두 남고 두 회원 남은 횟수가 각각 맞다', () => {
+  const t = trio();
+  for (const id of ['a2', 'a3', 'a4']) L.applyStatus(t.mine, les1(t.mine, id), 'ok', null, { now: edit(t.mine), via: 'all' });
+  edit(t.theirs);
+  const tok = L.startRenew(t.theirs, mem(t.theirs, 'm2'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: now() });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  for (const id of ['a2', 'a3', 'a4']) assert.equal(les1(r.data, id).status, 'ok');
+  assert.ok(r.data.payments.some(p => p.id === tok.pay.id));
+  assert.equal(left(r.data, 'm1'), left(t.mine, 'm1'));      // 4 - 4 = 0
+  assert.equal(left(r.data, 'm1'), 0);
+  assert.equal(left(r.data, 'm2'), left(t.theirs, 'm2'));    // 새 8회
+  assert.equal(left(r.data, 'm2'), 8);
+  assert.equal(r.data.hist.filter(e => e.ev === 'st').length, 4);
+  assert.equal(r.data.hist.filter(e => e.ev === 'renew').length, 1);
+  assert.deepEqual(Y.mergeStats(t.mine, r.data), { lessons: 0, payments: 1 });
+});
+
+test('10. 같은 레슨을 한쪽만 진행 → 진행으로 남는다', () => {
+  const t = trio();
+  L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.equal(les1(r.data, 'a2').status, 'ok'); assert.deepEqual(r.conflicts, []);
+});
+
+test('11. 한쪽에서 지운 예정 레슨(다른 쪽 그대로) → 부활하지 않는다', () => {
+  const t = trio();
+  L.deleteLesson(t.mine, les1(t.mine, 'a4'), { now: edit(t.mine) });
+  assert.equal(les1(Y.merge(t.base, t.mine, t.theirs).data, 'a4'), undefined);
+  assert.equal(les1(Y.merge(t.base, t.theirs, t.mine).data, 'a4'), undefined);
+});
+
+test('12. 한쪽에서 지운 레슨을 다른 쪽에서 진행 처리 → 진행 레슨이 남고 안내 목록에 들어간다', () => {
+  const t = trio();
+  L.deleteLesson(t.theirs, les1(t.theirs, 'a4'), { now: edit(t.theirs) });
+  L.applyStatus(t.mine, les1(t.mine, 'a4'), 'ok', null, { now: edit(t.mine) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.equal(les1(r.data, 'a4').status, 'ok');
+  assert.ok(r.notes.some(n => n.code === 'keptDeleted' && n.lid === 'a4' && n.side === 'mine'));
+  assert.deepEqual(r.conflicts, []);
+});
+
+test('13. 한쪽에서 진행·노쇼 레슨을 지움(다른 쪽 그대로) → 지워지고 남은 횟수가 지운 쪽과 같다', () => {
+  const t = trio();
+  L.deleteLesson(t.mine, les1(t.mine, 'a1'), { now: edit(t.mine) });
+  L.deleteLesson(t.mine, les1(t.mine, 'b2'), { now: now() });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.equal(les1(r.data, 'a1'), undefined); assert.equal(les1(r.data, 'b2'), undefined);
+  assert.equal(left(r.data, 'm1'), left(t.mine, 'm1')); assert.equal(left(r.data, 'm2'), left(t.mine, 'm2'));
+  assert.equal(left(r.data, 'm1'), 4);
+});
+
+test('14. 같은 레슨을 한쪽은 진행, 다른 쪽은 노쇼 → 그 회원 충돌', () => {
+  const t = trio();
+  L.applyStatus(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine) });
+  L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'noshow', null, { now: edit(t.theirs) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['m:m1']);
+  assert.deepEqual(r.conflicts[0].lids, ['a2']);
+  assert.equal(les1(Y.applyPicks(r, { 'm:m1': 'mine' }), 'a2').status, 'ok');
+  assert.equal(les1(Y.applyPicks(r, { 'm:m1': 'theirs' }), 'a2').status, 'noshow');
+});
+
+test('15. 같은 레슨을 양쪽 다 진행(같은 결과) → 충돌 아님', () => {
+  const t = trio();
+  L.applyStatus(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine) });
+  L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(les1(r.data, 'a2').status, 'ok');
+  assert.equal(les1(r.data, 'a2').at, les1(t.mine, 'a2').at);   // 먼저 처리한 시각
+  assert.equal(left(r.data, 'm1'), 2);
+});
+
+// 두 기기가 1월 레슨을 각각 자동 생성
+function genBoth() {
+  const t = trio();
+  t.mine.lessons.push(les('lm1', 'm1', '2027-01-05'), les('lm2', 'm1', '2027-01-12'), les('lm3', 'm2', '2027-01-06'));
+  t.theirs.lessons.push(les('lt1', 'm1', '2027-01-05'), les('lt2', 'm1', '2027-01-12'), les('lt3', 'm2', '2027-01-06'));
+  t.mine.gen.push('2027-01'); t.theirs.gen.push('2027-01');
+  return t;
+}
+test('16. autoGen 양쪽 같은 달 → 레슨 하나만, 다른 기기 쪽 id. gen은 합집합', () => {
+  const t = genBoth();
+  t.theirs.gen.push('2027-02');
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  const jan = r.data.lessons.filter(l => l.date.startsWith('2027-01'));
+  assert.equal(jan.length, 3);
+  assert.deepEqual(jan.map(l => l.id).sort(), ['lt1', 'lt2', 'lt3']);
+  assert.deepEqual(r.data.gen, ['2026-12', '2027-01', '2027-02']);
+  assert.deepEqual(r.conflicts, []);
+  // 기준본 없이(2자 비교)도 같다
+  assert.deepEqual(Y.merge(null, t.mine, t.theirs).data.lessons.filter(l => l.date.startsWith('2027-01')).map(l => l.id).sort(), ['lt1', 'lt2', 'lt3']);
+});
+
+test('17. 16에서 한쪽이 그 레슨을 이미 진행 → 진행한 레슨을 남긴다', () => {
+  const t = genBoth();
+  Object.assign(les1(t.mine, 'lm1'), { status: 'ok', at: now() });
+  Object.assign(les1(t.theirs, 'lt2'), { status: 'noshow', at: now() });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  const jan = r.data.lessons.filter(l => l.date.startsWith('2027-01'));
+  assert.equal(jan.length, 3);
+  assert.equal(les1(r.data, 'lm1').status, 'ok'); assert.equal(les1(r.data, 'lt1'), undefined);
+  assert.equal(les1(r.data, 'lt2').status, 'noshow');
+});
+
+test('18. 16에서 남지 않는 레슨을 가리키던 보강 연결(ref)이 남은 레슨 id로 바뀐다', () => {
+  const t = genBoth();
+  t.mine.lessons.push({ id: 'mk1', mid: 'm1', date: '2027-01-07', time: '20:00', dur: 30, status: 'plan', kind: 'makeup', ref: 'lm1' });
+  les1(t.mine, 'lm1').mkId = 'mk1';
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.equal(les1(r.data, 'mk1').ref, 'lt1');
+  assert.equal(les1(r.data, 'lt1').mkId, 'mk1');
+  assert.ok(!r.data.lessons.some(l => l.id === 'lm1' || l.ref === 'lm1'));
+});
+
+test('19. 옮긴 레슨(moved)은 slotId+date가 같아도 다른 레슨으로 본다', () => {
+  const t = genBoth();
+  les1(t.mine, 'lm1').moved = { date: '2027-01-04', time: '19:00' };
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.ok(les1(r.data, 'lm1')); assert.ok(les1(r.data, 'lt1'));
+});
+
+test('20. 한쪽은 레슨 메모, 다른 쪽은 그 레슨 진행 → 둘 다 반영, 충돌 아님', () => {
+  const t = trio();
+  les1(t.mine, 'a3').memo = '백핸드'; edit(t.mine);
+  L.applyStatus(t.theirs, les1(t.theirs, 'a3'), 'ok', null, { now: edit(t.theirs) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(les1(r.data, 'a3').memo, '백핸드'); assert.equal(les1(r.data, 'a3').status, 'ok');
+});
+
+// ================= 결제·재등록 (돈) =================
+test('21. 한쪽에서 선결제 기록, 다른 쪽 그대로 → 선결제가 더해진다', () => {
+  const t = trio();
+  const pay = L.recordPrepay(t.mine, mem(t.mine, 'm1'), { plan: 'p4', how: '카드', amt: 200000, today: '2026-12-22', now: edit(t.mine) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.ok(r.data.payments.some(p => p.id === pay.id && p.next));
+  assert.equal(L.openPrepays(r.data, mem(r.data, 'm1')).length, 1);
+});
+
+test('22. 한쪽에서 선결제를 되돌림(삭제), 다른 쪽 그대로 → 부활하지 않는다 (3자·2자)', () => {
+  const S0 = baseState();
+  const pay = L.recordPrepay(S0, S0.members[0], { plan: 'p4', how: '카드', amt: 200000, today: '2026-12-20', now: now() });
+  const base = clone(S0), theirs = clone(S0);
+  L.undoPrepay(S0, pay, { now: edit(S0) });
+  for (const r of [Y.merge(base, S0, theirs), Y.merge(null, S0, theirs), Y.merge(null, theirs, S0)]) {
+    assert.ok(!r.data.payments.some(p => p.id === pay.id));
+    assert.deepEqual(r.conflicts, []);
+  }
+});
+
+test('23. 한쪽에서 재등록 되돌림으로 결제 삭제 → 부활하지 않는다 (2자는 renewUndo의 payRemoved)', () => {
+  const S0 = baseState();
+  const tok = L.startRenew(S0, S0.members[0], { p: P8, how: '카드', amt: 350000, today: '2026-12-20', now: now() });
+  const base = clone(S0), theirs = clone(S0);
+  L.undoRenew(S0, tok, { now: edit(S0) });
+  const r3 = Y.merge(base, S0, theirs);
+  assert.ok(!r3.data.payments.some(p => p.id === tok.pay.id));
+  assert.deepEqual(r3.conflicts, []);
+  assert.equal(mem(r3.data, 'm1').total, 4); assert.equal(left(r3.data, 'm1'), 3);
+  // 2자 비교: 결제는 기록(renewUndo의 payRemoved)으로 지운 것을 안다. 이 기기 기록이 다른 기기 기록을 모두 포함하므로
+  // (3차: 기록상 한쪽이 최신) 등록 칸도 이 기기 쪽, 충돌 없음, 결제 부활 없음
+  const r2 = Y.merge(null, S0, theirs);
+  assert.ok(Y.deletedByHist(r2.data.hist).payments.has(tok.pay.id));
+  assert.deepEqual(r2.conflicts, []);
+  assert.ok(!r2.data.payments.some(p => p.id === tok.pay.id));
+  assert.equal(left(r2.data, 'm1'), 3);
+  // 기록으로 누가 최신인지 모르면(양쪽에 서로 모르는 기록) 여전히 충돌
+  const th2 = clone(theirs); L.setUsed(th2, mem(th2, 'm1'), 2, { now: now() });
+  const r2b = Y.merge(null, S0, th2);
+  assert.deepEqual(keys(r2b), ['m:m1']);
+  assert.ok(!Y.applyPicks(r2b, { 'm:m1': 'mine' }).payments.some(p => p.id === tok.pay.id));
+  // 등록 칸이 같으면(다른 회원 결제만 되돌림) 충돌 없이 부활하지 않는다
+  const S1 = baseState();
+  const tok1 = L.startRenew(S1, S1.members[1], { p: P8, how: '카드', amt: 350000, today: '2026-12-20', now: now() });
+  const th1 = clone(S1); L.undoRenew(S1, tok1, { now: now() });
+  th1.members[1] = clone(S1.members[1]);                      // 다른 기기에도 등록 칸은 이미 같은 상태
+  const r1 = Y.merge(null, S1, th1);
+  assert.ok(!r1.data.payments.some(p => p.id === tok1.pay.id));
+});
+
+test('24. 같은 회원 재등록을 양쪽에서 다르게 → 충돌, 고르기 전에는 올릴 수 없는 상태', () => {
+  const t = renewBoth();
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['m:m1']);
+  assert.ok(r.conflicts.length > 0);
+  // 충돌 없는 다른 변경(다른 기기 쪽 a3 진행)은 이미 합쳐짐
+  assert.equal(les1(r.data, 'a3').status, 'ok');
+});
+
+test('25. 24에서 "이 기기 쪽" 고름 → 등록 칸·결제·pre가 이 기기 쪽, 다른 쪽 결제는 빠지고 개수가 나옴, 남은 횟수 일치', () => {
+  const t = renewBoth();
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  const d = Y.applyPicks(r, { 'm:m1': 'mine' }, { now: now() });
+  const m = mem(d, 'm1'), mm = mem(t.mine, 'm1');
+  // 기대값은 손으로 계산: 이 기기는 12/22에 8회로 재등록 → 남은 8 (다른 기기가 진행한 a3는 12/15라 이번 등록분 밖)
+  assert.equal(m.total, 8); assert.equal(m.since, '2026-12-22'); assert.equal(m.plan, 'p8'); assert.equal(m.base, 0); assert.equal(m.carry, undefined);
+  const pays = d.payments.filter(p => p.mid === 'm1').sort((a, b) => a.date.localeCompare(b.date));
+  assert.deepEqual(pays.map(p => [p.id, p.date, p.amt, p.start]), [['pay1', '2026-12-01', 200000, '2026-12-01'], [t.mPay, '2026-12-22', 350000, '2026-12-22']]);
+  assert.ok(!d.payments.some(p => p.id === t.tPay));
+  assert.equal(Y.droppedPays(r, 'm:m1', 'mine').length, 1);
+  assert.equal(d.hist.find(e => e.ev === 'syncPick').dropped.length, 1);
+  // 다른 기기 쪽만 처리한 레슨 a3는 남고, 다른 쪽에서 고정한 num은 지워진다
+  assert.equal(les1(d, 'a3').status, 'ok'); assert.equal(les1(d, 'a3').num, undefined); assert.equal(les1(d, 'a3').pre, undefined);
+  assert.equal(L.leftRaw(d, m), 8); assert.equal(mm.total, 8);
+  assert.equal(Y.conflictCard(r, 'm:m1').mine.left, 8);
+});
+
+test('26. 24에서 "다른 기기 쪽" 고름 → 25의 반대', () => {
+  const t = renewBoth();
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  const d = Y.applyPicks(r, { 'm:m1': 'theirs' }, { now: now() });
+  const m = mem(d, 'm1'), tm = mem(t.theirs, 'm1');
+  // 손 계산: 다른 기기는 a3(12/15) 진행 → 12/20에 4회 재등록 → 남은 4, a3는 지난 등록분 2회차로 고정
+  assert.equal(m.total, 4); assert.equal(m.since, '2026-12-20'); assert.equal(m.plan, 'p4'); assert.equal(m.base, 0);
+  const pays = d.payments.filter(p => p.mid === 'm1').sort((a, b) => a.date.localeCompare(b.date));
+  assert.deepEqual(pays.map(p => [p.id, p.date, p.amt, p.start]), [['pay1', '2026-12-01', 200000, '2026-12-01'], [t.tPay, '2026-12-20', 200000, '2026-12-20']]);
+  assert.ok(!d.payments.some(p => p.id === t.mPay));
+  assert.equal(Y.droppedPays(r, 'm:m1', 'theirs').length, 1);
+  assert.equal(les1(d, 'a3').num, 2); assert.equal(les1(d, 'a3').status, 'ok');
+  assert.equal(L.leftRaw(d, m), 4); assert.equal(tm.total, 4);
+  assert.equal(Y.conflictCard(r, 'm:m1').theirs.left, 4);
+});
+
+// m1: 남은 0 + 안 쓴 선결제
+function prepayTrio() {
+  const base = baseState();
+  base.members[0].base = 3;                                   // 남은 0
+  base.payments.push({ id: 'pp', mid: 'm1', date: '2026-12-05', how: '카드', plan: 'p4', amt: 200000, next: true, start: null });
+  return { base, mine: Object.assign(clone(base), { devName: '폰' }), theirs: clone(base) };
+}
+test('27. 한쪽은 선결제를 취소, 다른 쪽은 그 선결제로 새 등록분 자동 시작 → 그 회원 충돌', () => {
+  const t = prepayTrio();
+  assert.ok(L.undoPrepay(t.mine, t.mine.payments.find(p => p.id === 'pp'), { now: edit(t.mine) }));
+  const res = L.processLesson(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs), today: '2026-12-22' });
+  assert.ok(res.renew);
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['m:m1']);
+});
+
+test('28. 두 기기가 같은 선결제로 같은 날 같은 상품의 새 등록분을 자동 시작 → 충돌 아님, 결제 하나, 재등록 한 번', () => {
+  const t = prepayTrio();
+  assert.ok(L.processLesson(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine), today: '2026-12-22' }).renew);
+  assert.ok(L.processLesson(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs), today: '2026-12-22' }).renew);
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  const m = mem(r.data, 'm1');
+  assert.equal(r.data.payments.filter(p => p.mid === 'm1').length, 2);       // 처음 결제 + 선결제 (새 결제 없음)
+  assert.equal(r.data.payments.filter(p => p.start === m.since).length, 1);
+  assert.equal(m.since, '2026-12-08'); assert.equal(m.total, 4); assert.equal(m.carry, undefined);
+  assert.equal(left(r.data, 'm1'), left(t.mine, 'm1'));
+  assert.equal(left(r.data, 'm1'), 3);
+});
+
+// 코치님 결정 6(1차 검수 후 보충)이 명세 29번보다 우선: 한쪽 등록 칸(횟수 조정) + 다른 쪽 그 회원 레슨 처리 → 충돌로 묶어 고름
+test('29. (결정 6) 한쪽 진행 횟수 조정(base), 다른 쪽 그 회원 레슨 하나 진행 → 그 회원 충돌, 어느 쪽이든 진행한 레슨은 남음', () => {
+  const t = trio();
+  assert.ok(L.setUsed(t.mine, mem(t.mine, 'm1'), 2, { now: edit(t.mine) }));   // 남은 3 → 2 (base 1)
+  L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['m:m1']);
+  assert.deepEqual(Y.conflictCard(r, 'm:m1').mine.lessons.map(l => l.date), ['2026-12-08']);
+  const dm = Y.applyPicks(r, { 'm:m1': 'mine' }), dt = Y.applyPicks(r, { 'm:m1': 'theirs' });
+  assert.equal(les1(dm, 'a2').status, 'ok'); assert.equal(les1(dt, 'a2').status, 'ok');
+  assert.equal(left(dm, 'm1'), 1);                            // 4 - (조정 1 + a1 + a2)
+  assert.equal(left(dt, 'm1'), 2);                            // 4 - (a1 + a2)
+  // 다른 회원만 처리했으면 충돌 아님
+  const u = trio();
+  L.setUsed(u.mine, mem(u.mine, 'm1'), 2, { now: edit(u.mine) });
+  L.applyStatus(u.theirs, les1(u.theirs, 'b3'), 'ok', null, { now: edit(u.theirs) });
+  const r2 = Y.merge(u.base, u.mine, u.theirs);
+  assert.deepEqual(r2.conflicts, []); assert.equal(left(r2.data, 'm1'), 2); assert.equal(left(r2.data, 'm2'), 5);
+});
+
+test('30. 양쪽에서 base를 다르게 조정 → 충돌', () => {
+  const t = trio();
+  L.setUsed(t.mine, mem(t.mine, 'm1'), 2, { now: edit(t.mine) });
+  L.setUsed(t.theirs, mem(t.theirs, 'm1'), 3, { now: edit(t.theirs) });
+  assert.deepEqual(keys(Y.merge(t.base, t.mine, t.theirs)), ['m:m1']);
+});
+
+test('31. 한쪽은 회원 이름·메모, 다른 쪽은 그 회원 재등록 → 충돌 아님, 둘 다 반영', () => {
+  const t = trio();
+  Object.assign(mem(t.mine, 'm1'), { name: '김민수A', memo: '왼손' }); edit(t.mine);
+  edit(t.theirs);
+  L.startRenew(t.theirs, mem(t.theirs, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: now() });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  const m = mem(r.data, 'm1');
+  assert.equal(m.name, '김민수A'); assert.equal(m.memo, '왼손'); assert.equal(m.total, 8); assert.equal(m.since, '2026-12-22');
+  assert.equal(left(r.data, 'm1'), left(t.theirs, 'm1'));
+});
+
+// ================= 회원·그룹·설정 =================
+test('32. 한쪽에만 새 회원 → 더해진다 (고정 시간·레슨 포함)', () => {
+  const t = trio();
+  t.theirs.members.push({ id: 'm3', name: '새회원', phone: '01055556666', total: 4, base: 0, since: '2026-12-22', plan: 'p4' });
+  t.theirs.slots.push({ id: 's3', mid: 'm3', day: 4, time: '18:00', dur: 30 });
+  t.theirs.lessons.push({ id: 'c1', mid: 'm3', date: '2026-12-24', time: '18:00', dur: 30, status: 'plan', slotId: 's3' });
+  edit(t.theirs);
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.ok(mem(r.data, 'm3')); assert.ok(r.data.slots.some(s => s.id === 's3')); assert.ok(les1(r.data, 'c1'));
+});
+
+test('33. 한쪽에서 회원 삭제, 다른 쪽 그대로 → 삭제 유지. 다른 쪽에서 그 회원 레슨 처리 → 충돌(삭제 / 남겨 두기)', () => {
+  const t = trio();
+  L.deleteMember(t.mine, mem(t.mine, 'm2'), { now: edit(t.mine) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(mem(r.data, 'm2'), undefined);
+  assert.ok(!r.data.slots.some(s => s.mid === 'm2'));
+  assert.equal(r.data.lessons.filter(l => l.mid === 'm2' && l.status === 'plan').length, 0);
+  assert.equal(r.data.lessons.filter(l => l.mid === 'm2').length, 2);             // 지난 진행·노쇼는 남음 (deleteMember와 같음)
+
+  L.applyStatus(t.theirs, les1(t.theirs, 'b3'), 'ok', null, { now: edit(t.theirs) });
+  const r2 = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r2), ['m:m2']); assert.equal(r2.conflicts[0].type, 'del');
+  const del = Y.applyPicks(r2, { 'm:m2': 'mine' });
+  assert.equal(mem(del, 'm2'), undefined);
+  assert.equal(les1(del, 'b3').status, 'ok');                                     // 실제로 한 레슨은 남음
+  const keep = Y.applyPicks(r2, { 'm:m2': 'theirs' });
+  assert.ok(mem(keep, 'm2')); assert.ok(keep.slots.some(s => s.id === 's2')); assert.ok(les1(keep, 'b4'));
+  assert.equal(left(keep, 'm2'), left(t.theirs, 'm2'));
+  const card = Y.conflictCard(r2, 'm:m2');
+  assert.equal(card.mine.deleted, true); assert.equal(card.theirs.deleted, false);
+});
+
+test('34. 그룹반을 양쪽에서 다르게 고침 → 그룹반 충돌, 그룹 통째로 고른 쪽', () => {
+  const t = trio();
+  t.mine.groups[0].people.push({ name: '나', total: 4, base: 0, since: '2026-12-22', abs: [], mk: [] }); edit(t.mine);
+  t.theirs.groups[0].people[0].abs = ['2026-12-19']; edit(t.theirs);
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['g:g1']);
+  assert.deepEqual(Y.applyPicks(r, { 'g:g1': 'mine' }).groups[0], t.mine.groups[0]);
+  assert.deepEqual(Y.applyPicks(r, { 'g:g1': 'theirs' }).groups[0], t.theirs.groups[0]);
+});
+
+test('35. 단가·장소를 양쪽에서 다르게 → savedAt 나중 쪽, 충돌 아님', () => {
+  const t = trio();
+  t.theirs.pay.rate = 40; t.theirs.venue.name = 'PC 코트'; t.theirs.savedAt = T0 + 1;
+  t.mine.pay.rate = 60; t.mine.venue.name = '폰 코트'; t.mine.savedAt = T0 + 2;
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(r.data.pay.rate, 60); assert.equal(r.data.venue.name, '폰 코트');
+  t.theirs.savedAt = T0 + 3;
+  assert.equal(Y.merge(t.base, t.mine, t.theirs).data.pay.rate, 40);
+});
+
+test('36. 할인 목록을 한쪽만 바꿈 → 그쪽', () => {
+  const t = trio();
+  t.theirs.discounts = [{ n: '가족', v: 10 }]; t.theirs.savedAt = T0 - 5000;   // 시각이 더 옛날이어도 한쪽만 바꿨으면 그쪽
+  t.mine.savedAt = T0 + 10;
+  assert.deepEqual(Y.merge(t.base, t.mine, t.theirs).data.discounts, [{ n: '가족', v: 10 }]);
+});
+
+// ================= 2자 비교 (기준본 없음) =================
+test('37. 기록에 del이 마지막인 레슨이 한쪽에만 있음 → 부활하지 않음. del 뒤 undel이면 남는다', () => {
+  const t = trio();
+  L.deleteLesson(t.mine, les1(t.mine, 'a5'), { now: edit(t.mine) });
+  L.removeLessons(t.mine, l => l.id === 'b4', 'slot', { now: now() });
+  let r = Y.merge(null, t.mine, t.theirs);
+  assert.equal(les1(r.data, 'a5'), undefined); assert.equal(les1(r.data, 'b4'), undefined);
+  // 지운 진행 레슨도 지울 때 상태 그대로면 부활하지 않음
+  L.deleteLesson(t.mine, les1(t.mine, 'a1'), { now: now() });
+  assert.equal(les1(Y.merge(null, t.mine, t.theirs).data, 'a1'), undefined);
+  // 한쪽에서 지웠다가 되살린 레슨 (다른 쪽에는 없음) → 남는다
+  const u = trio();
+  const l = les1(u.mine, 'a5'), i = L.deleteLesson(u.mine, l, { now: now() });
+  L.undeleteLesson(u.mine, l, i, { now: now() });
+  u.theirs.lessons = u.theirs.lessons.filter(x => x.id !== 'a5');
+  assert.ok(les1(Y.merge(null, u.mine, u.theirs).data, 'a5'));
+});
+
+test('38. 기록에 mdel이 있는 회원 → 부활하지 않음', () => {
+  const t = trio();
+  L.deleteMember(t.mine, mem(t.mine, 'm2'), { now: edit(t.mine) });
+  for (const r of [Y.merge(null, t.mine, t.theirs), Y.merge(null, t.theirs, t.mine)]) {
+    assert.equal(mem(r.data, 'm2'), undefined);
+    assert.ok(!r.data.slots.some(s => s.mid === 'm2'));
+  }
+});
+
+test('39. 같은 id 레슨이 한쪽 예정·다른 쪽 진행 → 진행. 양쪽 다르게 처리 → 그 회원 충돌', () => {
+  const t = trio();
+  L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs) });
+  let r = Y.merge(null, t.mine, t.theirs);
+  assert.equal(les1(r.data, 'a2').status, 'ok'); assert.deepEqual(r.conflicts, []);
+  L.applyStatus(t.mine, les1(t.mine, 'a3'), 'ok', null, { now: edit(t.mine) });
+  L.applyStatus(t.theirs, les1(t.theirs, 'a3'), 'noshow', null, { now: now() });
+  r = Y.merge(null, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['m:m1']); assert.deepEqual(r.conflicts[0].lids, ['a3']);
+});
+
+// ================= 동기화 판단 =================
+test('40. 주인 확인: owner 다름 → 계정 확인, 주인 없고 겹치는 회원 없음 → 계정 확인, 겹침 → 합치기', () => {
+  const local = baseState(), server = baseState();
+  assert.equal(Y.ownerCheck(local, server, 'u1'), 'ok');
+  assert.equal(Y.ownerCheck(local, server, 'u2'), 'account');
+  delete local.owner;
+  assert.equal(Y.ownerCheck(local, server, 'u2'), 'merge');
+  const other = baseState({ members: [{ id: 'z1', name: '다른 코치 회원', total: 4 }] });
+  assert.equal(Y.ownerCheck(local, other, 'u2'), 'account');
+  assert.equal(Y.ownerCheck(local, baseState({ members: [] }), 'u2'), 'ok');
+  // 받기 판단에서도 같은 결과
+  const p = { hasRow: true, serverVer: 3, known: null, dirty: true, uid: 'u2', hasBase: false };
+  assert.deepEqual(Y.pullPlan({ ...p, local: baseState(), server }), { act: 'account', why: 'owner' });
+  assert.deepEqual(Y.pullPlan({ ...p, local, server: other }), { act: 'account', why: 'foreign' });
+  const lm = clone(local); lm.lessons[1].status = 'ok';
+  assert.deepEqual(Y.pullPlan({ ...p, local: lm, server }), { act: 'merge', twoWay: true });
+  assert.deepEqual(Y.pullPlan({ ...p, local, server }), { act: 'adopt' });
+});
+
+test('41. 빈 데이터로 덮기: 올릴 데이터 회원·레슨 0, 서버 회원 있음 → 올리지 않음', () => {
+  const empty = baseState({ members: [], lessons: [], products: [] });
+  assert.equal(Y.blankOverwrite(empty, baseState()), true);
+  // "빈 상태로 시작"(상품·장소만 있음)도 비어 있는 것으로 본다. 레슨만 있거나 회원만 있으면 비어 있지 않다
+  assert.equal(Y.blankOverwrite({ products: [{ k: 'p0' }], venue: { name: '내 테니스장' }, members: [], lessons: [] }, { members: [{ id: 'x' }] }), true);
+  assert.equal(Y.blankOverwrite({ members: [], lessons: [{ id: 'l' }] }, { members: [{ id: 'x' }] }), false);
+  assert.equal(Y.blankOverwrite({ members: [{ id: 'x' }], lessons: [] }, { members: [{ id: 'x' }] }), false);
+  assert.equal(Y.blankOverwrite({}, { members: [{ id: 'x' }] }), true);                    // 옛 형식(칸 없음)
+  assert.equal(Y.blankOverwrite(baseState(), baseState()), false);
+  assert.equal(Y.blankOverwrite(empty, baseState({ members: [] })), false);
+  assert.equal(Y.blankOverwrite(empty, null), false);
+});
+
+test('42. 받은 내용을 반영해도 savedAt이 바뀌지 않는다', () => {
+  const server = baseState({ savedAt: 12345 }), local = baseState({ savedAt: 99999 });
+  const p = Y.pullPlan({ local, server, hasRow: true, serverVer: 5, known: 4, dirty: false, uid: 'u1', hasBase: true });
+  assert.equal(p.act, 'replace'); assert.equal(p.data.savedAt, 12345);
+  assert.deepEqual(p.data, baseState({ savedAt: 12345 }));           // 받은 내용 그대로 (다른 칸도 바뀌지 않음)
+  const first = Y.pullPlan({ local: { members: [], lessons: [] }, server, hasRow: true, serverVer: 5, known: null, dirty: false, uid: 'u1' });
+  assert.equal(first.act, 'replace'); assert.equal(first.data.savedAt, 12345);
+  // 합친 결과의 savedAt도 지금 시각이 아니라 양쪽 중 나중 값
+  const t = busyTrio();
+  t.mine.savedAt = 5000; t.theirs.savedAt = 7000;
+  assert.equal(Y.merge(t.base, t.mine, t.theirs).data.savedAt, 7000);
+});
+
+test('43. 합친 결과의 충돌·안내·충돌 카드 요약 어디에도 전화번호가 없다', () => {
+  const t = renewBoth();
+  L.deleteLesson(t.theirs, les1(t.theirs, 'b4'), { now: now() });
+  L.applyStatus(t.mine, les1(t.mine, 'b4'), 'ok', null, { now: now() });
+  Object.assign(mem(t.mine, 'm2'), { phone: '01099998888' }); Object.assign(mem(t.theirs, 'm2'), { phone: '01077776666' });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  const txt = JSON.stringify({ c: r.conflicts, n: r.notes, cards: r.conflicts.map(c => Y.conflictCard(r, c.key)) });
+  for (const ph of [PHONE1, PHONE2, '01099998888', '01077776666']) assert.ok(!txt.includes(ph), ph);
+  assert.ok(!/"phone"\s*:/.test(txt));                       // 전화번호 칸 없음 (안내에 "연락처를 양쪽에서 고침" 같은 칸 이름은 있을 수 있음)
+  // 기록(hist)에도 전화번호가 들어가지 않는다
+  const d = Y.applyPicks(r, { 'm:m1': 'mine' });
+  assert.ok(!/0109999|0107777|01011112222/.test(JSON.stringify(d.hist)));
+});
+
+// ================= 그 밖의 판단 =================
+test('받기 판단: 줄 없음 → 올림(버전 0) / 같은 버전 → 바뀜 있으면 올림 / 다른 버전 → 바꿈 또는 합침', () => {
+  const local = baseState(), server = baseState();
+  const P = o => Y.pullPlan({ local, server, hasRow: true, serverVer: 5, known: 5, dirty: false, uid: 'u1', hasBase: true, ...o });
+  assert.deepEqual(P({ hasRow: false, server: null }), { act: 'push', ver: 0 });
+  assert.deepEqual(P({ hasRow: false, server: null, local: { members: [], lessons: [] } }), { act: 'none' });
+  assert.deepEqual(P({}), { act: 'none' });
+  assert.deepEqual(P({ dirty: true }), { act: 'push', ver: 5 });
+  assert.equal(P({ known: 4 }).act, 'replace');
+  assert.deepEqual(P({ known: 4, dirty: true }), { act: 'merge', twoWay: false });
+  assert.deepEqual(P({ known: 4, dirty: true, hasBase: false }), { act: 'merge', twoWay: true });
+  // 처음 맞추는 기기: 서버 회원 0명 → 이 기기 데이터를 올림
+  assert.deepEqual(P({ known: null, server: baseState({ members: [] }) }), { act: 'push', ver: 5, claim: true });
+});
+
+test('합친 뒤 기록: 남은 횟수가 바뀐 회원마다 sync 한 줄 (이름·전화번호 없음)', () => {
+  const t = trio();
+  L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'ok', null, { now: edit(t.theirs) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  const es = Y.syncHist(t.mine, r.data, { now: 7 });
+  assert.deepEqual(es, [{ t: 7, ev: 'sync', mid: 'm1', l0: 3, l1: 2 }]);
+  assert.equal(L.histLine(es[0]).change, '다른 기기 내용과 합침');
+});
+
+test('2자 비교: 기록으로 알 수 없는 고정 시간은 합집합 + 안내', () => {
+  const t = trio();
+  t.mine.slots = t.mine.slots.filter(s => s.id !== 's1');
+  const r = Y.merge(null, t.mine, t.theirs);
+  assert.ok(r.data.slots.some(s => s.id === 's1'));
+  assert.ok(r.notes.some(n => n.code === 'slotsUnion'));
+  assert.ok(!Y.merge(t.base, t.mine, t.theirs).data.slots.some(s => s.id === 's1'));   // 3자 비교면 지운 것 유지
+});
+
+// ================= 2차: 1차 검수(sync-qa-1) 재현 시나리오 =================
+test('검수 🔴1. 양쪽이 같은 항목을 지움(레슨·결제·회원·고정 시간·그룹반·상품) → 오류 없이 지운 상태, 충돌 없음', () => {
+  const cases = {
+    lesson: S => L.deleteLesson(S, les1(S, 'a5'), { now: now() }),
+    prepay: S => L.undoPrepay(S, S.payments.find(p => p.id === 'pp'), { now: now() }),
+    member: S => L.deleteMember(S, mem(S, 'm2'), { now: now() }),
+    slot: S => { S.slots = S.slots.filter(s => s.id !== 's9'); },
+    group: S => { S.groups = []; },
+    product: S => { S.products = S.products.filter(p => p.k !== 'p8'); },
+  };
+  for (const [name, f] of Object.entries(cases)) {
+    const base = baseState();
+    base.payments.push({ id: 'pp', mid: 'm1', date: '2026-12-20', how: '카드', plan: 'p4', amt: 200000, next: true, start: null });
+    base.slots.push({ id: 's9', day: 1, time: '07:00' });
+    const mine = clone(base), theirs = clone(base); f(mine); f(theirs);
+    for (const b of [base, null]) {
+      const r = Y.merge(b, mine, theirs);
+      assert.deepEqual(r.conflicts, [], name);
+      const d = r.data;
+      if (name === 'lesson') assert.equal(les1(d, 'a5'), undefined);
+      if (name === 'prepay') assert.ok(!d.payments.some(p => p.id === 'pp'));
+      if (name === 'member') { assert.equal(mem(d, 'm2'), undefined); assert.ok(!d.slots.some(s => s.mid === 'm2')); }
+      if (name === 'slot') assert.ok(!d.slots.some(s => s.id === 's9'));
+      if (name === 'group') assert.equal(d.groups.length, 0);
+      if (name === 'product') assert.ok(!d.products.some(p => p.k === 'p8'));
+    }
+  }
+});
+
+// m1 남은 0 (조정 3 + a1)
+function zeroTrio() { const base = baseState(); base.members[0].base = 3; return { base, mine: clone(base), theirs: clone(base) }; }
+test('검수 🔴2. 같은 회원에 양쪽이 기준본에 없던 결제를 새로 만듦(재등록·선결제 조합) → 그 회원 충돌 (3자·2자)', () => {
+  const ops = {
+    renew4: S => L.startRenew(S, mem(S, 'm1'), { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() }),
+    renew8: S => L.startRenew(S, mem(S, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: now() }),
+    prepay: S => L.recordPrepay(S, mem(S, 'm1'), { plan: 'p4', how: '카드', amt: 200000, today: '2026-12-22', now: now() }),
+  };
+  for (const [a, fa] of Object.entries(ops)) for (const [b, fb] of Object.entries(ops)) {
+    const t = zeroTrio(); fa(t.mine); fb(t.theirs);
+    assert.deepEqual(keys(Y.merge(t.base, t.mine, t.theirs)), ['m:m1'], `${a}+${b} 3자`);
+    assert.deepEqual(keys(Y.merge(null, t.mine, t.theirs)), ['m:m1'], `${a}+${b} 2자`);
+    // 고르면 결제는 한쪽 것만 (이중 결제 없음)
+    const r = Y.merge(t.base, t.mine, t.theirs);
+    for (const side of ['mine', 'theirs']) {
+      const d = Y.applyPicks(r, { 'm:m1': side });
+      assert.equal(d.payments.filter(p => p.mid === 'm1').length, 2, `${a}+${b} ${side}`);
+    }
+  }
+});
+
+test('검수 치명 1 (결정 7). 한쪽 레슨 처리만 + 다른 쪽 같은 회원 재등록만 → 묻지 않고 기록 순서대로 다시 계산 (한 기기에서 순서대로 한 결과와 같음)', () => {
+  // P1: 남은 0에서 폰이 a2(12/8) 진행 → -1, 그 뒤 PC가 12/22 8회 재등록 → 초과 1회 정산 → 남은 7
+  let t = zeroTrio();
+  L.applyStatus(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine) });
+  const tok = L.startRenew(t.theirs, mem(t.theirs, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: edit(t.theirs) });
+  let r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []);
+  let m = mem(r.data, 'm1');
+  assert.equal(left(r.data, 'm1'), 7); assert.equal(m.carry, 1); assert.equal(m.total, 8); assert.equal(m.since, '2026-12-22');
+  assert.deepEqual(r.data.payments.filter(p => p.mid === 'm1').map(p => p.id).sort(), ['pay1', tok.pay.id].sort());
+  assert.equal(les1(r.data, 'a2').status, 'ok');
+  assert.deepEqual(r.notes.filter(n => n.code === 'replay'), [{ code: 'replay', mid: 'm1', left: 7 }]);
+  // 이 기기/다른 기기 자리를 바꿔도 같은 결과
+  assert.equal(left(Y.merge(t.base, t.theirs, t.mine).data, 'm1'), 7);
+  // P1b: 오늘(12/22) 레슨 a4 진행 → 그 뒤 같은 날 8회 재등록: a4는 지난 등록분(pre) → 남은 8
+  t = trio();
+  L.applyStatus(t.mine, les1(t.mine, 'a4'), 'ok', null, { now: edit(t.mine) });
+  L.startRenew(t.theirs, mem(t.theirs, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: edit(t.theirs) });
+  r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []); assert.equal(left(r.data, 'm1'), 8); assert.equal(les1(r.data, 'a4').pre, true);
+  // 순서가 반대(재등록 먼저, 그 뒤 a4 진행)면 a4는 새 등록분 1회차 → 남은 7
+  t = trio();
+  L.startRenew(t.theirs, mem(t.theirs, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: edit(t.theirs) });
+  L.applyStatus(t.mine, les1(t.mine, 'a4'), 'ok', null, { now: edit(t.mine) });
+  r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []); assert.equal(left(r.data, 'm1'), 7); assert.equal(les1(r.data, 'a4').pre, undefined);
+  // 선결제만 + 레슨 처리만: 남은 횟수 그대로 계산, 안 쓴 선결제 1
+  t = trio();
+  L.recordPrepay(t.theirs, mem(t.theirs, 'm1'), { plan: 'p4', how: '카드', amt: 200000, today: '2026-12-22', now: edit(t.theirs) });
+  L.applyStatus(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine) });
+  r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(r.conflicts, []); assert.equal(left(r.data, 'm1'), 2); assert.equal(L.openPrepays(r.data, mem(r.data, 'm1')).length, 1);
+});
+
+test('검수 치명 1 (결정 7 밖). 자동 시작 여부를 모르거나 재등록이 아닌 등록 칸 변경 → 그대로 충돌로 묻고, 카드는 고른 뒤 결과를 보인다', () => {
+  // 남은 0에서 선결제(PC) + 노쇼(폰): 순서대로였다면 자동 시작됐을 수도 있음 → 묻기
+  let t = zeroTrio();
+  L.recordPrepay(t.theirs, mem(t.theirs, 'm1'), { plan: 'p4', how: '카드', amt: 200000, today: '2026-12-22', now: edit(t.theirs) });
+  L.applyStatus(t.mine, les1(t.mine, 'a4'), 'noshow', null, { now: edit(t.mine) });
+  assert.deepEqual(keys(Y.merge(t.base, t.mine, t.theirs)), ['m:m1']);
+  // 등록 횟수 변경 + 레슨 되돌림 → 묻기
+  t = zeroTrio();
+  L.setTotal(t.theirs, mem(t.theirs, 'm1'), 5, { now: edit(t.theirs) });
+  L.applyStatus(t.mine, les1(t.mine, 'a1'), 'plan', null, { now: edit(t.mine) });
+  const r = Y.merge(t.base, t.mine, t.theirs);
+  assert.deepEqual(keys(r), ['m:m1']);
+  const card = Y.conflictCard(r, 'm:m1');
+  for (const side of ['mine', 'theirs']) {
+    const d = Y.applyPicks(r, { 'm:m1': side });
+    assert.equal(card[side].left, left(d, 'm1'));
+    for (const l of card[side].lessons) assert.equal(l.status, d.lessons.find(x => x.date === l.date && x.mid === 'm1')?.status ?? 'none');
+  }
+  assert.equal(card.mine.left, 1); assert.equal(card.theirs.left, 2);   // 손 계산: 4-(3+0) / 5-(3+0) (폰의 a1 되돌림은 어느 쪽이든 남음)
+  // 양쪽 모두 새 결제 → 묻기
+  t = zeroTrio();
+  L.startRenew(t.mine, mem(t.mine, 'm1'), { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: edit(t.mine) });
+  L.startRenew(t.theirs, mem(t.theirs, 'm1'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: edit(t.theirs) });
+  assert.deepEqual(keys(Y.merge(t.base, t.mine, t.theirs)), ['m:m1']);
+});
+
+test('검수 🔴4. 같은 기기 탭 두 개: 기준본 판이 아는 버전과 다르면 쓰지 않아 다른 탭의 처리·선결제가 지워지지 않는다', () => {
+  const v5 = baseState();
+  // 탭1: a2 진행 + 선결제 → v6으로 올림, 기준본 = { tag: 6, data: v6 }
+  const v6 = clone(v5);
+  L.applyStatus(v6, les1(v6, 'a2'), 'ok', null, { now: now() });
+  const pay = L.recordPrepay(v6, mem(v6, 'm2'), { plan: 'p8', how: '카드', amt: 350000, today: '2026-12-22', now: now() });
+  const stored = { tag: 6, data: clone(v6) };
+  // 탭2: 아직 v5 화면, 아는 버전 5. 메모만 고침 → 올리기 거절 → 받기 → 합치기
+  const tab2 = clone(v5); les1(tab2, 'a3').memo = '메모'; tab2.savedAt = now();
+  assert.equal(Y.baseFor(stored, 5), null);                   // 판이 다르면 기준본 없음
+  assert.equal(Y.baseFor(stored, 6), stored.data);
+  assert.equal(Y.baseFor({ data: v6 }, 6), null);             // 옛 형식(판 표시 없음)은 쓰지 않음
+  const r = Y.merge(Y.baseFor(stored, 5), tab2, v6);
+  assert.deepEqual(r.conflicts, []);
+  assert.equal(les1(r.data, 'a2').status, 'ok');
+  assert.ok(r.data.payments.some(p => p.id === pay.id));
+  assert.equal(les1(r.data, 'a3').memo, '메모');
+  // (잘못된 기준본으로 3자 비교하면 지워지는 것을 확인: 이 때문에 판 표시가 필요)
+  assert.equal(les1(Y.merge(v6, tab2, v6).data, 'a2').status, 'plan');
+});
+
+test('검수 🟡1. 2자 비교: 기록의 마지막 상태 변경으로 판단 (오래된 "진행"이 "되돌림"을 이기지 않음)', () => {
+  const b = baseState();
+  L.applyStatus(b, les1(b, 'a2'), 'ok', null, { now: now() });
+  const mine = clone(b), theirs = clone(b);
+  L.applyStatus(theirs, les1(theirs, 'a2'), 'plan', null, { now: now(), via: 'undo' });
+  for (const r of [Y.merge(null, mine, theirs), Y.merge(null, theirs, mine)]) {
+    assert.equal(les1(r.data, 'a2').status, 'plan'); assert.deepEqual(r.conflicts, []);
+    assert.equal(left(r.data, 'm1'), 3);
+  }
+  // 노쇼 → 진행으로 고친 쪽이 이김
+  const c = clone(b); L.applyStatus(c, les1(c, 'a2'), 'noshow', null, { now: now() });
+  assert.equal(les1(Y.merge(null, mine, c).data, 'a2').status, 'noshow');
+  // 2자 비교 첫 맞추기: 한쪽이 더 최신일 뿐이면(재등록이 이 기기에만, 레슨 처리도 이 기기 쪽) 가짜 충돌 없음
+  const old = baseState(), cur = clone(old);
+  L.applyStatus(cur, les1(cur, 'a2'), 'ok', null, { now: now() });
+  L.startRenew(cur, mem(cur, 'm2'), { p: P8, how: '카드', amt: 350000, today: '2026-12-22', now: now() });
+  const r2 = Y.merge(null, cur, old);
+  assert.ok(!r2.conflicts.some(x => x.key === 'm:m1'));
+});
+
+// ---------- 무작위 성질 시험 (고정 시드) ----------
+function rng(seed) { let s = seed >>> 0; return n => { s = (Math.imul(s, 1103515245) + 12345) >>> 0; return (s >>> 8) % n; }; }
+function fuzzBase() {
+  const S = { products: [clone(P4), clone(P8)], members: [], lessons: [], payments: [], hist: [], gen: ['2026-12'], slots: [], groups: [{ id: 'g1', name: 'G', people: [] }], savedAt: 1 };
+  for (let i = 0; i < 3; i++) {
+    S.members.push({ id: 'm' + i, name: 'n' + i, phone: '0100000000' + i, total: 4, base: 0, since: '2026-12-01', plan: 'p4' });
+    S.slots.push({ id: 's' + i, mid: 'm' + i, day: i + 1, time: '19:00' });
+    for (let d = 1; d <= 6; d++) S.lessons.push({ id: `l${i}_${d}`, mid: 'm' + i, date: `2026-12-${String(d * 4).padStart(2, '0')}`, time: '19:00', status: 'plan', slotId: 's' + i });
+  }
+  return S;
+}
+function fuzzAct(S, R, clock) {
+  const k = R(10), m = S.members[R(Math.max(1, S.members.length))];
+  clock.t += 1000; S.savedAt = clock.t; const t = clock.t + R(500);
+  if (!m) return;
+  const ls = S.lessons.filter(l => l.mid === m.id), l = ls[R(Math.max(1, ls.length))];
+  if (k === 0 && l) L.processLesson(S, l, ['ok', 'noshow', 'plan', 'miss'][R(4)], R(2) ? '사정' : null, { now: t, today: '2026-12-31' });
+  if (k === 1 && l) L.deleteLesson(S, l, { now: t });
+  if (k === 2) L.recordPrepay(S, m, { plan: 'p4', how: '카드', amt: 1, today: '2026-12-2' + R(9), now: t });
+  if (k === 3) L.startRenew(S, m, { p: R(2) ? P4 : P8, how: '카드', amt: 1, today: '2026-12-1' + R(9), now: t });
+  if (k === 4) L.setUsed(S, m, R(5), { now: t });
+  if (k === 5 && R(4) === 0) L.deleteMember(S, m, { now: t });
+  if (k === 6 && l) l.memo = 'x' + R(3);
+  if (k === 7) { const p = S.payments.find(x => x.mid === m.id && x.next && !x.start); if (p) L.undoPrepay(S, p, { now: t }); }
+  if (k === 8) S.lessons.push({ id: 'n' + t + R(99), mid: m.id, date: '2027-01-0' + (1 + R(8)), time: '19:00', status: 'plan', slotId: 's' + m.id.slice(1) });
+  if (k === 9) { S.pay = { rate: R(100) }; if (R(3) === 0) S.groups = R(2) ? [] : [{ id: 'g1', name: 'G' + R(3), people: [] }]; }
+}
+test('무작위 성질 시험 (고정 시드 2000회 × 3자·2자): 오류 없음, 기록 줄지 않음, 충돌 아닌 결과에서 결제·처리 레슨 유실 없음, id 중복 없음', () => {
+  const R = rng(20261222), clock = { t: 1000 };
+  let runs = 0, confl = 0;
+  const uniq = (d, what) => { for (const k of ['lessons', 'payments', 'members', 'slots']) { const ids = d[k].map(x => x.id); assert.equal(new Set(ids).size, ids.length, `${what} ${k} id 중복`); } };
+  const histOk = (d, u, what) => { const ks = new Set(d.hist.map(Y.histKey)); assert.ok(u.every(e => ks.has(Y.histKey(e))), `${what} 기록 유실`); };
+  for (let it = 0; it < 2000; it++) {
+    const B = fuzzBase(); for (let i = R(4); i > 0; i--) fuzzAct(B, R, clock);
+    const M = clone(B), T = clone(B);
+    for (let i = 1 + R(4); i > 0; i--) fuzzAct(M, R, clock);
+    for (let i = 1 + R(4); i > 0; i--) fuzzAct(T, R, clock);
+    const u = Y.unionHist(B.hist, M.hist, T.hist);
+    for (const b of [B, null]) {
+      runs++;
+      const what = `#${it} ${b ? '3자' : '2자'}`;
+      const r = Y.merge(b, M, T);
+      histOk(r.data, u, what); uniq(r.data, what);
+      assert.ok(!/0100000000/.test(JSON.stringify([r.conflicts, r.notes])), what + ' 전화번호');
+      if (r.conflicts.length) {
+        confl++;
+        for (const side of ['mine', 'theirs']) {
+          const d = Y.applyPicks(r, Object.fromEntries(r.conflicts.map(c => [c.key, side])), { now: 1 });
+          histOk(d, u, what + ' 고른 뒤'); uniq(d, what + ' 고른 뒤');
+          for (const c of r.conflicts) Y.conflictCard(r, c.key);
+        }
+        continue;
+      }
+      if (!b) continue;                                       // 유실 검사는 기준본이 있는 3자 비교에서
+      const bp = new Set(B.payments.map(p => p.id)), rp = new Set(r.data.payments.map(p => p.id));
+      const bl = new Map(B.lessons.map(l => [l.id, l])), rl = new Map(r.data.lessons.map(l => [l.id, l]));
+      const live = new Set(r.data.members.map(m => m.id));
+      for (const S of [M, T]) {
+        for (const p of S.payments) if (!bp.has(p.id) && live.has(p.mid)) assert.ok(rp.has(p.id), what + ' 새 결제 유실');
+        for (const l of S.lessons) { const o = bl.get(l.id); if (l.status !== 'plan' && (!o || o.status !== l.status)) assert.ok(rl.has(l.id) && rl.get(l.id).status !== 'plan', what + ' 처리 레슨 유실'); }
+      }
+      // 같은 회원에 양쪽이 각각 새 결제 → 반드시 충돌이었어야 함
+      for (const m of B.members) assert.ok(!(M.payments.some(p => p.mid === m.id && !bp.has(p.id)) && T.payments.some(p => p.mid === m.id && !bp.has(p.id))), what + ' 이중 결제');
+      // 다시 합쳐도 그대로 (수렴)
+      const again = Y.merge(T, r.data, T);
+      assert.deepEqual(again.conflicts, []);
+    }
+  }
+  assert.equal(runs, 4000); assert.ok(confl > 100 && confl < runs);
+});
+
+test('검수 2차 중요 2. 2자 비교: 이 기기에서 진행→예정→삭제한 레슨이 서버의 옛 "진행" 때문에 되살아나지 않는다', () => {
+  const b = baseState();
+  L.applyStatus(b, les1(b, 'a2'), 'ok', null, { now: now() });           // 서버(옛 판): a2 진행
+  const mine = clone(b);
+  L.applyStatus(mine, les1(mine, 'a2'), 'plan', null, { now: now(), via: 'undo' });
+  L.deleteLesson(mine, les1(mine, 'a2'), { now: now() });
+  const mine2 = clone(b);                                                // 노쇼 → 진행 → 삭제
+  L.applyStatus(mine2, les1(mine2, 'a2'), 'noshow', null, { now: now() });
+  L.applyStatus(mine2, les1(mine2, 'a2'), 'ok', null, { now: now() });
+  L.deleteLesson(mine2, les1(mine2, 'a2'), { now: now() });
+  for (const m of [mine, mine2]) for (const r of [Y.merge(null, m, b), Y.merge(null, b, m)]) {
+    assert.equal(les1(r.data, 'a2'), undefined);
+    assert.equal(left(r.data, 'm1'), 3);                                 // 4 - a1
+    assert.ok(!r.notes.some(n => n.code === 'keptDeleted'));
+  }
+  // 지운 뒤 다른 기기에서 처리한 기록이 있으면 남긴다 (명세 F)
+  const t2 = clone(b); const m3 = clone(b);
+  L.deleteLesson(m3, les1(m3, 'a3'), { now: now() });
+  L.applyStatus(t2, les1(t2, 'a3'), 'ok', null, { now: now() });
+  t2.hist = Y.unionHist(t2.hist, m3.hist);                               // 다른 기기가 삭제 기록을 안 뒤에 처리한 경우는 없음 → 기록만 합쳐 시각 순서 확인
+  const r3 = Y.merge(null, m3, t2);
+  assert.equal(les1(r3.data, 'a3').status, 'ok');
+});
+
+// ---------- 2차 검수 중요 4: "한 기기에서 순서대로 한 결과"와 회원별 비교 (고정 시드) ----------
+// 행동 기술자를 먼저 뽑고(이 기기 쪽 → 다른 기기 쪽 순서로 시각이 커짐), 각 쪽에 적용한다.
+// 충돌 없는 결과의 회원별 (남은 횟수, 결제 수, 안 쓴 선결제 수, 금액 합)이 "이 기기 다음 다른 기기" 또는 반대 순서로
+// 한 기기에서 한 결과 중 하나와 같아야 한다. 예외: 한쪽이 지운 레슨을 다른 쪽이 처리해 남긴 경우(명세 F, keptDeleted).
+const FP = [{ k: 'p4', n: '4', c: 4, f: 1, type: 'regular' }, { k: 'p8', n: '8', c: 8, f: 2, type: 'regular' }];
+const fdd = d => `2026-12-${String(d).padStart(2, '0')}`;
+function oBase(R) {
+  const S = { products: clone(FP), members: [], lessons: [], payments: [], hist: [], gen: [], slots: [], groups: [], savedAt: 1 };
+  for (let i = 0; i < 3; i++) {
+    S.members.push({ id: 'm' + i, name: 'n' + i, phone: '0100000000' + i, total: 4, base: R(4), since: '2026-12-01', plan: 'p4' });
+    S.payments.push({ id: 'pb' + i, mid: 'm' + i, date: '2026-12-01', how: 'c', plan: 'p4', amt: 1, start: '2026-12-01' });
+    S.slots.push({ id: 's' + i, mid: 'm' + i, day: i + 1, time: '19:00' });
+    for (let d = 1; d <= 7; d++) S.lessons.push({ id: `l${i}_${d}`, mid: 'm' + i, date: fdd(d * 4), time: '19:00', status: 'plan', slotId: 's' + i });
+  }
+  return S;
+}
+function oPick(R, clock) {
+  const mi = 'm' + R(3);
+  return { k: R(13), mi, li: `l${mi.slice(1)}_${1 + R(7)}`, st: ['ok', 'noshow', 'plan', 'miss', 'off'][R(5)], day: 10 + R(20), n: R(5), p: R(2), pre: R(2), t: (clock.t += 5000) };
+}
+function oApply(S, a, ctx) {
+  const m = S.members.find(x => x.id === a.mi), l = S.lessons.find(x => x.id === a.li);
+  const o = { now: a.t, today: '2026-12-31' };
+  switch (a.k) {
+    case 0: case 1: if (l) L.processLesson(S, l, a.st, a.st === 'miss' ? '사정' : null, o); return;
+    case 2: if (l) L.deleteLesson(S, l, o); return;
+    case 3: if (m) L.recordPrepay(S, m, { plan: FP[a.p].k, how: 'c', amt: FP[a.p].f, today: fdd(a.day), now: a.t }); return;
+    case 4: if (m) { const pp = a.pre ? L.openPrepays(S, m)[0] : undefined; const p = pp ? FP.find(x => x.k === pp.plan) : FP[a.p]; const tok = L.startRenew(S, m, { p, how: 'c', amt: p.f, today: fdd(a.day), now: a.t, prepay: pp }); if (tok) ctx.renew = tok; } return;
+    case 5: if (m) L.setUsed(S, m, a.n, o); return;
+    case 6: if (m) L.setTotal(S, m, [4, 8, 6][a.p + a.pre], o); return;
+    case 7: if (m) { const pp = S.payments.find(p => p.mid === m.id && p.next && !p.start); if (pp) L.undoPrepay(S, pp, o); } return;
+    case 8: if (ctx.renew && ctx.renew.mid === a.mi && m) { const tok = { ...ctx.renew, pay: S.payments.find(p => p.id === ctx.renew.pay.id) || ctx.renew.pay, preL: ctx.renew.preL.map(x => S.lessons.find(y => y.id === x.id)).filter(Boolean), frozen: [] }; L.undoRenew(S, tok, o); ctx.renew = null; } return;
+    case 9: if (l) L.moveLesson(S, l, fdd(a.day), '19:00', o); return;
+    case 10: if (l) l.memo = 'x' + a.n; return;
+    case 11: if (m && a.n === 0) L.deleteMember(S, m, o); return;                      // 회원 삭제 (가끔)
+    case 12: if (m && !S.lessons.some(x => x.slotId === 's' + m.id.slice(1) && x.date === '2027-01-0' + (1 + a.p))) S.lessons.push({ id: 'g' + a.t, mid: m.id, date: '2027-01-0' + (1 + a.p), time: '19:00', status: 'plan', slotId: 's' + m.id.slice(1) }); return;   // 자동 생성 (양쪽 같은 칸·날짜 가능)
+  }
+}
+const oRun = (S0, acts) => { const S = clone(S0), c = {}; for (const a of acts) oApply(S, a, c); if (acts.length) S.savedAt = Math.max(...acts.map(a => a.t)); return S; };
+const oSum = S => Object.fromEntries(S.members.map(m => [m.id, stableSum(S, m)]));
+const stableSum = (S, m) => JSON.stringify([L.leftRaw(S, m), S.payments.filter(p => p.mid === m.id).length, L.openPrepays(S, m).length, S.payments.filter(p => p.mid === m.id).reduce((a, p) => a + (+p.amt || 0), 0)]);
+function oCheck(r, M, T, am, at, what) {
+  const s1 = oSum(oRun(M, at)), s2 = oSum(oRun(T, am)), got = oSum(r.data);
+  const F = new Set(r.notes.filter(n => n.code === 'keptDeleted').map(n => n.mid));
+  for (const [mid, g] of Object.entries(got)) {
+    if (F.has(mid)) continue;
+    assert.ok(g === s1[mid] || g === s2[mid], `${what} ${mid}: ${g} / ${s1[mid]} / ${s2[mid]}`);
+  }
+}
+test('무작위 순서 비교 (고정 시드 3000회): 충돌 없는 3자 결과 = 한 기기에서 순서대로 한 결과, 2자 결과도 돈 검사, 고르기 무작위 조합, 수렴', () => {
+  const R = rng(777), clock = { t: 1e6 };
+  let n3 = 0, n2 = 0, nc = 0, nrp = 0;
+  for (let it = 0; it < 3000; it++) {
+    const B = oBase(R), c0 = {};
+    for (let i = R(3); i > 0; i--) oApply(B, oPick(R, clock), c0);
+    const am = [], at = [];
+    for (let i = 1 + R(3); i > 0; i--) am.push(oPick(R, clock));
+    for (let i = 1 + R(3); i > 0; i--) at.push(oPick(R, clock));
+    const M = oRun(B, am), T = oRun(B, at), what = '#' + it;
+    const u = Y.unionHist(B.hist, M.hist, T.hist);
+    const r = Y.merge(B, M, T);
+    const ks = new Set(r.data.hist.map(Y.histKey)); assert.ok(u.every(e => ks.has(Y.histKey(e))), what + ' 기록 유실');
+    for (const k of ['lessons', 'payments', 'members', 'slots']) { const ids = r.data[k].map(x => x.id); assert.equal(new Set(ids).size, ids.length, what + ' id 중복 ' + k); }
+    const fresh = r.data.lessons.filter(l => String(l.id).startsWith('g')).map(l => l.slotId + l.date);
+    assert.equal(new Set(fresh).size, fresh.length, what + ' 자동 생성 중복');
+    if (r.notes.some(n => n.code === 'replay')) nrp++;
+    if (!r.conflicts.length) {
+      n3++; oCheck(r, M, T, am, at, what + ' 3자');
+      // 수렴: 합친 결과를 양쪽 어느 기기와 다시 합쳐도(기준본 = 그 기기 판) 내용이 그대로
+      for (const [b2, other] of [[T, T], [M, M]]) { const r2 = Y.merge(b2, r.data, other); assert.deepEqual(r2.conflicts, [], what + ' 수렴'); { const a = Y.stable(canon({ ...r2.data, hist: [], syncWhy: undefined })), b = Y.stable(canon({ ...r.data, hist: [], syncWhy: undefined })); if (a !== b) { let i = 0; while (a[i] === b[i]) i++; assert.fail(what + ' 수렴 내용 ' + a.slice(i - 150, i + 80) + ' ||| ' + b.slice(i - 150, i + 80)); } } }
+    } else {
+      nc++;
+      // 고르기 무작위 조합: 기록 유실·id 중복 없음, 카드 남은 횟수 = 그쪽만 고른 실제 결과
+      const picks = Object.fromEntries(r.conflicts.map(c => [c.key, R(2) ? 'mine' : 'theirs']));
+      const d = Y.applyPicks(r, picks, { now: 1 });
+      const k2 = new Set(d.hist.map(Y.histKey)); assert.ok(u.every(e => k2.has(Y.histKey(e))), what + ' 고른 뒤 기록');
+      for (const k of ['lessons', 'payments']) { const ids = d[k].map(x => x.id); assert.equal(new Set(ids).size, ids.length, what + ' 고른 뒤 id 중복'); }
+      for (const c of r.conflicts) if (c.kind === 'm') {
+        const card = Y.conflictCard(r, c.key);
+        for (const side of ['mine', 'theirs']) if (!card[side].deleted && card[side].left != null) {
+          const one = Y.applyPicks(r, { [c.key]: side }, { now: 1 }), mm = one.members.find(x => x.id === c.id);
+          if (mm) assert.equal(card[side].left, L.leftRaw(one, mm), what + ' 카드 남은 횟수');
+        }
+        assert.ok(!/0100000000/.test(JSON.stringify(card)), what + ' 카드 전화번호');
+      }
+    }
+    // 2자 비교: 충돌 없는 결과도 돈 검사
+    const r2 = Y.merge(null, M, T);
+    if (!r2.conflicts.length) { n2++; oCheck(r2, M, T, am, at, what + ' 2자'); }
+  }
+  assert.ok(n3 > 1500 && nc > 50 && n2 > 300 && nrp > 5, JSON.stringify({ n3, nc, n2, nrp }));
+});
+
+// ---------- 3차 검수 중요 5: 두 기기가 여러 번 번갈아 받기·올리기 (서버 버전 확인·합치기·고르기 흉내, 고정 시드) ----------
+// 충돌이 한 번도 없던 실행: 최종 서버 데이터의 회원별 (남은 횟수, 결제 수, 안 쓴 선결제, 금액, 레슨 상태·pre) =
+// 모든 행동을 시각 순서대로 한 기기에서 한 결과. 어떤 실행이든 기록 유실 0, 말없이 사라진 결제 0.
+test('여러 번 번갈아 동기화 (고정 시드 2 × 600회): 순서대로 한 결과와 같음, 기록·결제 유실 없음', () => {
+  const PL7 = [{ k: 'p4', n: '4', c: 4, f: 1, type: 'regular' }, { k: 'p8', n: '8', c: 8, f: 2, type: 'regular' }];
+  const T0 = Date.UTC(2026, 11, 1, 3), ymdT = t => new Date(t + 9 * 3600000).toISOString().slice(0, 10), d3 = d => `2026-12-${String(d).padStart(2, '0')}`;
+  const summ = S => JSON.stringify(S.members.map(m => [m.id, L.leftRaw(S, m), S.payments.filter(p => p.mid === m.id).length, L.openPrepays(S, m).length, S.payments.filter(p => p.mid === m.id).reduce((a, p) => a + (+p.amt || 0), 0), S.lessons.filter(l => l.mid === m.id).map(l => l.id + ':' + (l.status || 'plan') + (l.pre ? 'P' : '')).sort().join(',')]));
+  let total = 0, clean = 0, confl = 0;
+  for (const seed0 of [11, 12]) {
+    const R = rng(seed0);
+    for (let it = 0; it < 600; it++) {
+      const B = { products: clone(PL7), members: [], lessons: [], payments: [], hist: [], gen: [], slots: [], groups: [], savedAt: 1 };
+      for (let i = 0; i < 2; i++) {
+        B.members.push({ id: 'm' + i, name: 'n', total: 4, base: R(5), since: '2026-12-01', plan: 'p4' });
+        B.payments.push({ id: 'pb' + i, mid: 'm' + i, date: '2026-12-01', how: 'c', plan: 'p4', amt: 1, start: '2026-12-01' });
+        for (let d = 1; d <= 8; d++) B.lessons.push({ id: `l${i}_${d}`, mid: 'm' + i, date: d3(d * 3), time: '19:00', status: 'plan', slotId: 's' + i });
+      }
+      const server = { data: clone(B), ver: 1 }, dev = [0, 1].map(() => ({ S: clone(B), base: clone(B), known: 1, dirty: false, pp: [] }));
+      const G = clone(B), all = new Map(), made = new Set(); let stale = false, conflicted = false, t = T0 + R(5) * 3600000;
+      const sync = (D, depth = 0) => {
+        assert.ok(depth < 8, 'stuck');
+        const sv = server.ver, row = server.data;
+        const P = Y.pullPlan({ local: D.S, server: row, hasRow: true, serverVer: sv, known: D.known, dirty: D.dirty, uid: 'u', hasBase: !!D.base });
+        if (P.act === 'replace') { const nx = clone(row); nx.hist = Y.unionHist(D.S.hist, nx.hist); D.S = nx; D.known = sv; D.base = clone(row); D.dirty = nx.hist.length > row.hist.length; }
+        else if (P.act === 'merge') {
+          const r = Y.merge(P.twoWay ? null : D.base, D.S, row, { owner: 'u' });
+          let data = r.data;
+          if (r.conflicts.length) { conflicted = true; data = Y.applyPicks(r, Object.fromEntries(r.conflicts.map(c => [c.key, R(2) ? 'mine' : 'theirs'])), { now: t }); }
+          D.S = data; D.known = sv; D.base = clone(row); D.dirty = !Y.sameContent(D.S, row);
+        } else if (P.act === 'adopt') { D.known = sv; D.base = clone(row); D.dirty = false; }
+        if (D.dirty) {
+          if (server.ver !== D.known) return sync(D, depth + 1);   // 버전 다름(-1) → 다시 받기
+          server.ver++; server.data = clone(D.S); D.known = server.ver; D.base = clone(D.S); D.dirty = false;
+        }
+      };
+      const steps = 4 + R(10);
+      for (let s = 0; s < steps; s++) {
+        t += (1 + R(30)) * 60000 * (R(4) === 0 ? 300 : 1);       // 몇 분 ~ 며칠
+        const D = dev[R(2)];
+        if (R(3) === 0) { sync(D); continue; }
+        const k = R(11), mi = 'm' + R(2), li = `l${mi.slice(1)}_${1 + R(8)}`, st = ['ok', 'ok', 'noshow', 'plan', 'miss', 'off'][R(6)], n = R(5), pi = R(2), pre = R(2), day = 1 + R(27);
+        const today = ymdT(t), o = { now: t, today }, h0 = D.S.hist.length, g0 = G.hist.length;
+        const one = (S, who, isG) => {
+          const m = S.members.find(x => x.id === mi), l = S.lessons.find(x => x.id === li);
+          if (k <= 2 && l) L.processLesson(S, l, st, null, o);
+          if (k === 3 && l && n === 0) L.deleteLesson(S, l, o);
+          if (k === 4 && m) { const p = L.recordPrepay(S, m, { plan: PL7[pi].k, how: 'c', amt: PL7[pi].f, today, now: t }); if (p) { if (!isG) made.add(p.id); return p.id; } }
+          if ((k === 5 || k === 6) && m) { const pp = pre ? L.openPrepays(S, m)[0] : undefined; const p = pp ? PL7.find(x => x.k === pp.plan) : PL7[pi]; const tok = L.startRenew(S, m, { p, how: 'c', amt: p.f, today, now: t, prepay: pp }); if (tok?.newPay && !isG) made.add(tok.pay.id); }
+          if (k === 7 && m) { if (n % 2) L.setUsed(S, m, n, o); else L.setTotal(S, m, [4, 8, 6][pi + pre], o); }
+          if (k === 8 && who) { const p = S.payments.find(x => x.id === who && x.next && !x.start); if (p) L.undoPrepay(S, p, o); }
+          if (k === 9 && l) L.moveLesson(S, l, d3(day), '19:00', o);
+          if (k === 10 && l) l.memo = 'x' + n;
+          return null;
+        };
+        // 선결제 취소는 이 기기에서 만든 선결제(같은 행동으로 G에도 만든 것)를 가리킨다
+        let pair = null; if (k === 8 && D.pp.length) pair = D.pp[R(D.pp.length)];
+        const dId = one(D.S, pair?.[0]), gId = one(G, pair?.[1], true);
+        if (k === 4 && dId && gId) D.pp.push([dId, gId]);
+        D.S.savedAt = t; D.dirty = true;
+        const sig = (S, n0) => JSON.stringify(S.hist.slice(n0).map(e => [e.ev || 'st', e.mid, e.lid, e.from, e.to, e.total, e.since, !!e.prepay, !!e.auto, e.ev === 'move' ? e.st : 0]).filter(x => x[0] !== 'settle'));
+        if (sig(G, g0) !== sig(D.S, h0)) stale = true;                // 이 기기가 모르는 상태에서 한 행동 → 순서대로와 비교하지 않음
+        for (const e of D.S.hist) all.set(Y.histKey(e), e);
+      }
+      for (let kx = 0; kx < 3; kx++) { sync(dev[0]); sync(dev[1]); }
+      total++;
+      const F = server.data, fk = new Set(F.hist.map(Y.histKey));
+      assert.ok([...all.keys()].every(x => fk.has(x)), `${seed0}#${it} 기록 유실`);
+      const undone = new Set(F.hist.filter(e => e.ev === 'prepayUndo' || (e.ev === 'renewUndo' && e.payRemoved)).map(e => e.pay));
+      if (conflicted) { confl++; continue; }
+      for (const id of made) assert.ok(F.payments.some(p => p.id === id) || undone.has(id), `${seed0}#${it} 결제 ${id} 말없이 사라짐`);
+      if (stale) continue;
+      clean++;
+      assert.equal(summ(F), summ(G), `${seed0}#${it} 순서대로 한 결과와 다름`);
+    }
+  }
+  assert.ok(clean > 500 && confl > 100, JSON.stringify({ total, clean, confl }));
+});

@@ -32,6 +32,10 @@ header{background:var(--bg);padding:calc(18px + env(safe-area-inset-top)) 20px 4
 h1{font-size:26px;margin:0;flex:1;font-weight:700;letter-spacing:-0.02em}
 .sub{color:var(--mute);font-size:14px;margin:2px 0 0}
 #syncSt{font-size:12px;color:var(--mute);padding-bottom:4px}
+#syncSt.red{color:var(--redStrong);font-weight:700;cursor:pointer;text-decoration:underline}
+.pick{display:block;width:100%;text-align:left;border:2px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);padding:10px 12px;margin-top:8px;font:inherit;cursor:pointer}
+.pick.on{border-color:var(--blue);background:var(--blueSoft)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:16px}
 .tiles button{background:var(--card);border:0;border-radius:18px;padding:14px 12px;text-align:left;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.04);transition:transform .1s}
 .tiles button:active{transform:scale(.97)}
@@ -98,8 +102,8 @@ body.toasting main{padding-bottom:110px}
 .ask .fix{width:100%;margin-top:8px;min-height:48px;background:var(--blueSoft);color:var(--blue)}
 .ask .fix[hidden]{display:none}
 /* 기기 저장 실패 안내 (저장 공간 가득 참 등) */
-#saveErr{position:fixed;left:0;right:0;top:0;z-index:40;background:#B3141F;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;font-size:15px;font-weight:600;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-#saveErr[hidden]{display:none}#saveErr span{flex:1;min-width:200px}#saveErr button{background:#fff;color:#191F28;border:0;border-radius:12px;min-height:48px;padding:0 16px;font-weight:700;font-size:15px;cursor:pointer}
+#saveErr,#migErr{position:fixed;left:0;right:0;top:0;z-index:40;background:#B3141F;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;font-size:15px;font-weight:600;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#saveErr[hidden],#migErr[hidden]{display:none}#saveErr span,#migErr span{flex:1;min-width:200px}#saveErr button,#migErr button{background:#fff;color:#191F28;border:0;border-radius:12px;min-height:48px;padding:0 16px;font-weight:700;font-size:15px;cursor:pointer}
 /* 좁은 폰(360px)에서도 이름과 상태 배지가 항상 보이게: 이름 칸 최소 폭, 오른쪽은 줄바꿈 */
 .li{grid-template-columns:56px minmax(4.5em,1fr) auto}
 .li .r{flex-wrap:wrap;row-gap:4px}
@@ -153,6 +157,7 @@ label.ck{display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-size:
  <div class="row"><h2 id="shTitle" class="grow" style="margin:0"></h2><button class="btn" data-close>닫기</button></div>
  <div id="shBody"></div>
 </div></div>
+<div id="migErr" role="alert" hidden><span>기기 저장 공간이 부족해 새 저장 방식으로 옮기지 못했어요. 데이터는 그대로 있고 지금까지처럼 저장하고 있어요. 백업 파일을 받아 두세요.</span><button data-act="export">백업 파일 받기</button></div>
 <div id="saveErr" role="alert" hidden><span>이 기기에 저장하지 못했어요. 저장 공간이 가득 찼을 수 있어요. 지금 백업 파일을 받아 두세요.</span><button data-act="export">백업 파일 받기</button></div>
 <div class="ask" id="ask" role="alertdialog" aria-modal="true" aria-labelledby="askTitle" aria-describedby="askMsg"><div class="in">
  <h2 id="askTitle"></h2><div id="askMsg"></div>

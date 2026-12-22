@@ -2,6 +2,8 @@
 // 데이터는 이 기기(localStorage)에 먼저 저장되고, 로그인하면 Supabase로 동기화돼요.
 
 import * as L from './logic.js';
+import * as SYNC from './sync.js';
+import * as ACC from './account.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -18,18 +20,41 @@ let TODAY = ymd(new Date());
 // ---------- 상태 ----------
 // hist: 레슨 상태가 바뀔 때마다 한 줄씩 쌓이는 기록 (앱 안에서 지우지 않음)
 const blank = () => ({ v: 1, coach: '코치', venue: { name: '', lesson: '' }, products: [], discounts: [], members: [], slots: [], groups: [], lessons: [], payments: [], wait: [], pay: { mode: 'rate', rate: 50, hourly: 0 }, gen: [], hist: [], savedAt: 0 });
+// 기기 저장은 계정별 (결정 8): coachApp:<계정id>, 로그인 전은 coachApp:guest. 동기화 정보·기준본·보관본도 계정별
+const LS = { get: k => localStorage.getItem(k), set: (k, v) => localStorage.setItem(k, v), remove: k => localStorage.removeItem(k), keys: () => Object.keys(localStorage) };
+const RECOVERY = /type=recovery/.test(location.hash);   // 비밀번호 재설정 메일 링크로 들어옴 (supabase가 주소를 지우기 전에 봐 둠)
+const LINK_ERR = /(^|[#&])error(_code)?=/.test(location.hash);   // 만료·잘못된 메일 링크
+let curUid = (() => { try { return window.APP_CONFIG?.SUPABASE_URL ? ACC.sessionUid(LS) : null; } catch (e) { return null; } })();   // 기기에 남은 로그인 정보
+const MIG = (() => { try { return ACC.migrateLegacy(LS, curUid); } catch (e) { return { status: 'failed' }; } })();   // 옛 키 → 계정 키 (한 번)
+if (MIG.status !== 'none') console.info('storage migrate:', MIG.status);
+const EP = ACC.epochs();                           // 계정이 바뀔 때마다 올라감: 그 전에 시작한 받기·올리기 응답은 버린다
+// 이 계정이 실제로 읽고 쓰는 키 (옮기기에 실패한 계정은 옛 키 그대로, 동기화 정보도 옛 키)
+const dKey = () => ACC.activeKey(curUid, MIG);
+const sKey = () => dKey() === ACC.LEGACY ? 'coachSync' : ACC.syncKey(curUid);
 let S = load();
+const SY = loadSync();                            // 동기화 정보 (데이터 밖, R2)
+const DEV = devInfo();                            // 이 기기 id·이름 (R1)
 let tab = 'today', filter = null, curDate = TODAY, weekBase = TODAY, undo = null, unlockedId = null;
 
-function load() { try { return { ...blank(), ...JSON.parse(localStorage.getItem('coachApp') || '{}') }; } catch (e) { return blank(); } }
+function load() { try { const d = { ...blank(), ...JSON.parse(localStorage.getItem(dKey()) || '{}') }; delete d.legacyTo; return d; } catch (e) { return blank(); } }
 // 기기 저장이 실패하면(저장 공간 가득 참 등) 화면 위에 빨간 안내를 계속 띄우고 백업을 권한다.
 // 기록을 지우거나 줄이지 않는다.
-function save(silent) {
-  S.savedAt = Date.now();
+// mode (docs/spec/sync.md R3·R16):
+//   없음   = 코치님이 고침: savedAt·고친 기기를 적고, 바뀜 표시를 켜고, 올린다
+//   'auto' = 레슨 자동 생성 등: savedAt은 그대로, 바뀜 표시를 켜고 올린다
+//   'recv' = 서버에서 받은 내용·동기화 정보만 바뀜: 시각·바뀜 표시를 건드리지 않고 올리지 않는다
+let editSeq = 0;                                   // 올리는 동안 고친 게 있는지 알기 위한 번호
+function save(mode) {
+  if (mode !== 'recv') {
+    if (mode !== 'auto') S.savedAt = Date.now();
+    S.dev = DEV.id; S.devName = DEV.name;
+    SY.dirty = true; editSeq++; syncStore();
+  }
   let ok = true;
-  try { localStorage.setItem('coachApp', JSON.stringify(S)); } catch (e) { ok = false; }
+  // 옛 키 모드: 누구 것인지 표시를 데이터에도 적어 둔다 (기기에만, 클라우드로는 안 감)
+  try { localStorage.setItem(dKey(), JSON.stringify(dKey() === ACC.LEGACY && MIG.to ? { ...S, legacyTo: ACC.legacyMark(MIG.to) } : S)); } catch (e) { ok = false; }
   const bar = $('saveErr'); if (bar) bar.hidden = ok;
-  if (!silent) cloudPush();
+  if (mode !== 'recv') cloudPush();
   return ok;
 }
 const todayNow = () => ymd(new Date());          // 잠금 판단은 누르는 순간의 날짜로 (자정 직후 TODAY가 늦게 바뀌는 것 방지)
@@ -91,7 +116,7 @@ function autoGen() {
   const nx = new Date(d.getFullYear(), d.getMonth() + 1, 1); const next = ymd(nx).slice(0, 7);
   let n = 0;
   for (const ym of [cur, next]) if (!S.gen.includes(ym)) n += genMonth(ym, TODAY);
-  if (n) save();
+  if (n) save('auto');                             // 코치님이 고친 게 아니므로 savedAt은 그대로 (R16)
 }
 function slotAdded(s) { for (const ym of S.gen) if (ym >= TODAY.slice(0, 7)) genMonth(ym, TODAY); }
 function slotRemoved(s) { L.removeLessons(S, l => l.slotId === s.id && l.status === 'plan' && l.date >= TODAY, 'slot'); }
@@ -114,6 +139,7 @@ async function markMany(ls, st, why, via) {
 
 // ---------- 확인 창 (앱 스타일, 브라우저 confirm 대신) ----------
 // lines: 왜 확인하는지 (한 줄씩). 돌려주는 값: 'ok'(그래도 처리) / 'fix'(바로 고치러 가기) / 'cancel'
+// / 'reload'(다른 탭이 저장해 데이터를 새로 읽느라 닫힘: 아무것도 하지 않는다)
 let askDone = null;
 function ask(lines, { okLabel = '그래도 처리', fixLabel = '', title = '한 번 더 확인해 주세요' } = {}) {
   if (askDone) askDone('cancel');
@@ -123,7 +149,7 @@ function ask(lines, { okLabel = '그래도 처리', fixLabel = '', title = '한 
   $('askFix').hidden = !fixLabel; $('askFix').textContent = fixLabel;
   $('ask').classList.add('open');
   $('askCancel').focus();
-  return new Promise(res => { askDone = r => { askDone = null; $('ask').classList.remove('open'); res(r); }; });
+  return new Promise(res => { askDone = r => { askDone = null; $('ask').classList.remove('open'); res(r); setTimeout(uiFree, 0); }; });
 }
 $('askOk').onclick = () => askDone?.('ok');
 $('askCancel').onclick = () => askDone?.('cancel');
@@ -252,7 +278,7 @@ function moreHtml() {
   h += quoteSettingsHtml();
   h += `<h2>테니스장 정보</h2><div class="card"><label for="vName">이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"></div>`;
   h += `<h2>데이터</h2><div class="card"><div class="row"><button class="btn grow" data-act="export">백업 파일 받기</button></div>
-  <label for="impFile">백업/초기 데이터 불러오기</label><input type="file" id="impFile" accept="application/json,.json"><p class="meta">불러오면 이 기기의 지금 데이터(회원·레슨·결제·차감 기록)가 불러온 파일 내용으로 바뀌어요.</p>
+  <label for="impFile">백업/초기 데이터 불러오기</label><input type="file" id="impFile" accept="application/json,.json"><p class="meta">불러오면 ${sb && user ? '이 기기뿐 아니라 <b>클라우드와 다른 기기(폰·PC)</b>의' : '이 기기의'} 지금 데이터(회원·레슨·결제·차감 기록)가 불러온 파일 내용으로 바뀌어요.</p>
   <button class="btn" data-imp="open" style="margin-top:10px;width:100%">엑셀·텍스트로 회원 추가</button><p class="meta">기존 회원은 그대로 두고 새 회원만 더해요.</p></div>`;
   h += accountHtml();
   return h;
@@ -260,7 +286,7 @@ function moreHtml() {
 
 // ---------- 시트(바텀시트) ----------
 function openSheet(title, html) { $('shTitle').textContent = title; $('shBody').innerHTML = html; $('sheet').classList.add('open'); placeToast(); bindInputs(); }
-function closeSheet() { $('sheet').classList.remove('open'); placeToast(); }
+function closeSheet() { $('sheet').classList.remove('open'); placeToast(); sheetClosed(); }
 
 // 기록 목록 (최신순). 한 줄: 시각 / 무엇이 바뀌었나 · 처리 경로 · 남은 a → b / 처리·되돌림
 function histBlock(es, title = '기록') {
@@ -467,6 +493,7 @@ document.addEventListener('click', async e => {
       const dw = L.delWarns(S, lid);
       if (dw.length) {
         const r = await ask(dw.map(w => w.msg), { okLabel: '그래도 삭제', fixLabel: '회원 정보 열기' });
+        if (r !== 'ok') { delete b.dataset.sure; b.textContent = '레슨 삭제'; }   // W2: 취소하면 버튼을 처음 상태로
         if (r === 'fix') return openMember(lid.mid);
         if (r !== 'ok' || !S.lessons.includes(lid)) return;
       }
@@ -538,7 +565,8 @@ document.addEventListener('click', async e => {
       // 2초 안에 다시 누르면 무시 (처리 코드 logic.js에서도 한 번 더 막음). 되돌리기 토스트가 떠 있으면 덮지 않음
       if (L.payBlocked(m)) { if (!undo) toast('방금 처리했어요'); return; }
       // Z2: 남은 1회 이상이면 이 버튼(현재 상품 정가)으로는 기록하지 않음. 갱신 안 된 시트에 버튼이 남아 있어도 여기서 막는다
-      if (!L.payNextAllowed(S, m)) { openMember(m.id); return toast('남은 횟수가 있어요. "결제 기록 (다음 등록분)"에서 상품·할인·결제 방법을 골라 기록해 주세요'); }
+      // W1: 되돌리기 토스트가 떠 있으면 덮지 않는다 (다시 그린 회원 시트에 맞는 버튼이 보임)
+      if (!L.payNextAllowed(S, m)) { openMember(m.id); if (!undo) toast('남은 횟수가 있어요. "결제 기록 (다음 등록분)"에서 상품·할인·결제 방법을 골라 기록해 주세요'); return; }
       const how = $('pHow')?.value || '미지정';
       if (L.samePayToday(S, m, todayNow(), true) && await ask([`${m.name}님은 오늘 이미 선결제 기록이 있어요.`, '선결제를 한 번 더 기록할까요?'], { okLabel: '한 번 더 기록' }) !== 'ok') return;
       const p = planOf(m.plan), prevDue = m.due;
@@ -566,7 +594,25 @@ document.addEventListener('click', async e => {
     case 'shareMsg': try { await navigator.share({ text: $('msgTxt').value }); } catch (e2) { } return;
     case 'login': return doAuth('in');
     case 'signup': return doAuth('up');
-    case 'logout': await sb?.auth.signOut(); user = null; render(); return toast('로그아웃했어요');
+    // 동기화 (docs/spec/sync.md)
+    case 'syncOpen': return onStClick();
+    case 'syncPick': {
+      if (!conflict) return;
+      conflict.picks[d.k] = d.side;
+      document.querySelectorAll('[data-act="syncPick"]').forEach(x => { if (x.dataset.k !== d.k) return; const on = x.dataset.side === d.side; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+      const ap = document.querySelector('[data-act="syncApply"]'); if (ap) ap.disabled = !conflict.r.conflicts.every(c => conflict.picks[c.key]);
+      return;
+    }
+    case 'syncApply': return applyConflict();
+    case 'syncLater': closeSheet(); render(); return toast('나중에 고를게요 · 그동안 이 기기 내용은 클라우드에 안 올라가요 (위쪽 빨간 글자를 누르면 다시 열려요)');
+    case 'accCloud': return accChoose('cloud');
+    case 'accUpload': return accChoose('upload');
+    case 'restore': return doRestore(d.at);
+    case 'logout': return doLogout();
+    case 'pwForgot': return pwForgot();
+    case 'pwSave': return pwSave();
+    case 'pwReopen': return openPwReset();
+    case 'restoreLegacy': return doRestoreLegacy(d.k);
   }
 });
 function bindInputs() {
@@ -580,13 +626,21 @@ function bindInputs() {
   for (const [id, fn] of [['vName', v => S.venue.name = v], ['vLesson', v => S.venue.lesson = v], ['coachName', v => S.coach = v]]) { const el = $(id); if (el) el.onchange = () => { fn(el.value.trim()); save(); render(); }; }
   const lm = document.querySelector('[data-lmemo]'); if (lm) lm.onchange = () => { const l = S.lessons.find(x => x.id === lm.dataset.lmemo); l.memo = lm.value.trim(); save(); render(); };
 }
-function importFile(file) {
+// R22·R23: 파일 불러오기는 "의도한 바꾸기". 로그인했으면 클라우드와 다른 기기도 바뀐다는 것을 알리고,
+// 최신 서버 버전 확인 → 보관본 → 파일 내용으로 바꿈(기록은 합집합) → 조건부 저장
+async function importFile(file) {
   if (!file) return;
+  const f = $('impFile'), clear = () => { if (f) f.value = ''; };
+  const msg = sb && user
+    ? '불러오면 이 기기뿐 아니라 클라우드와 다른 기기(폰·PC)의 회원·레슨·결제·차감 기록도 모두 불러온 파일 내용으로 바뀌어요.\n바뀌기 전 내용은 이 기기의 "이전 상태"와 클라우드 이전 판에 남아요.\n\n계속 불러올까요?'
+    : '불러오면 지금 이 기기의 회원·레슨·결제·차감 기록이 모두 불러온 파일 내용으로 바뀌어요.\n지금 데이터가 필요하면 먼저 "백업 파일 받기"를 해 두세요.\n\n계속 불러올까요?';
   // 지금 데이터가 있으면 덮어쓰기 전에 분명히 알리고 확인을 받는다
-  if ((S.members.length || S.lessons.length) && !confirm('불러오면 지금 이 기기의 회원·레슨·결제·차감 기록이 모두 불러온 파일 내용으로 바뀌어요.\n지금 데이터가 필요하면 먼저 "백업 파일 받기"를 해 두세요.\n\n계속 불러올까요?')) { const f = $('impFile'); if (f) f.value = ''; return; }
-  const r = new FileReader();
-  r.onload = () => { try { const d = JSON.parse(r.result); if (!Array.isArray(d.members)) throw 0; S = { ...blank(), ...d, savedAt: Date.now() }; autoGen(); save(); render(); toast(`불러왔어요 · 회원 ${S.members.length}명`); } catch (e) { toast('파일을 읽지 못했어요'); } };
-  r.readAsText(file);
+  if ((S.members.length || S.lessons.length || (sb && user)) && !confirm(msg)) return clear();
+  let d;
+  try { d = JSON.parse(await file.text()); if (!d || !Array.isArray(d.members)) throw 0; } catch (e) { clear(); return toast('파일을 읽지 못했어요'); }
+  clear();
+  await replaceIntended(d, '파일 불러오기', 'import');
+  toast(`불러왔어요 · 회원 ${S.members.length}명`);
 }
 function defaultProducts() {
   return [['평일 1:1 · 4회', 4, 200000], ['평일 1:1 · 8회', 8, 350000], ['평일 2:1 · 4회', 4, 280000], ['평일 2:1 · 8회', 8, 500000]].map(([n, c, f], i) => ({ k: 'p' + i, n, type: 'regular', c, f, min: 30, on: true }));
@@ -611,55 +665,719 @@ $('toastUndo').onclick = () => { const fn = undo; undo = null; if (!fn) return; 
 document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (askDone) return askDone('cancel'); closeSheet(); });
 
 // ---------- 로그인 · 클라우드 동기화 (Supabase) ----------
+// 규칙: docs/spec/sync.md. 합치기·받기 판단은 sync.js (tests/sync.test.mjs)
+// 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
+// 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
+// 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
+const APP_VER = 'coach-v13';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
+let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
+let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
+let pendingApply = false; // 입력 창이 열려 있어 바꾸기·합치기를 미룸 (R8)
+let lastSv = null;        // 마지막으로 본 서버 판 (옛 충돌 화면으로 버전을 되돌리지 않게)
+let guestAsked = false;   // 이번 로그인에서 로그인 전 데이터 가져오기를 물었나
+let blocked = null;       // 'conflict' | 'later' | 'account' | 'stuck' — 올리지 않는 상태
+let conflict = null;      // { r, base, server, sv, picks }
+let acctCtx = null;       // 계정 확인 화면 정보
+let srvData = null;       // 마지막으로 받은 서버 데이터 (빈 데이터로 덮기 판단용)
+let lastNotes = [];       // 마지막 합치기 안내
+let legacyFixed = [];      // 이 계정의 옛 데이터 원본 (고정 항목, 밀려나지 않음)
+let bakList = [];         // 이 기기의 이전 상태 (보관본) 목록 캐시
+let idbOK = typeof indexedDB !== 'undefined';
+const clone = x => JSON.parse(JSON.stringify(x));
+
+function loadSync() {
+  try { const o = JSON.parse(localStorage.getItem(sKey()) || 'null'); if (o && typeof o === 'object') return { dirty: !!o.dirty, acc: o.acc || {} }; } catch (e) { }
+  // 옛 버전의 동기화 정보(계정 구분 없음): 옛 데이터를 이 계정 키로 옮긴 경우에만 이어받는다 (지우지 않음)
+  try {
+    const o = JSON.parse(localStorage.getItem('coachSync') || 'null');
+    if (o && typeof o === 'object' && MIG.to && MIG.to === ACC.dataKey(curUid)) return { dirty: !!o.dirty, acc: curUid && o.acc?.[curUid] ? { [curUid]: o.acc[curUid] } : {} };
+  } catch (e) { }
+  return { dirty: false, acc: {} };
+}
+function syncStore() { try { localStorage.setItem(sKey(), JSON.stringify(SY)); } catch (e) { } }
+// 동기화 정보는 계정마다 따로 (R21): ver = 마지막으로 맞춘 서버 버전, mode = 'ver'(버전 확인) | 'basic'(서버 준비 전), seen = 기본 동기화의 본 판
+function acc() { const a = SY.acc[user.id] || (SY.acc[user.id] = { ver: null, mode: null, seen: null }); return a; }
+function devInfo() {
+  let id = null; try { id = localStorage.getItem('coachDev'); if (!id) { id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); localStorage.setItem('coachDev', id); } } catch (e) { id = id || 'd-temp'; }
+  const ua = navigator.userAgent || '', small = Math.min(screen.width || 0, screen.height || 0);
+  const tablet = /iPad|Tablet/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) || (/Android/i.test(ua) && !/Mobile/i.test(ua));
+  const name = tablet ? '태블릿' : /Mobi|Android|iPhone|iPod/i.test(ua) || (navigator.maxTouchPoints > 0 && small && small < 600) ? '폰' : 'PC';
+  return { id, name };
+}
+
+// ---------- 기준본·보관본 저장소 (IndexedDB, R4) ----------
+let idbP = null;
+function idb() {
+  if (!idbOK) return Promise.reject(new Error('no idb'));
+  return idbP || (idbP = new Promise((res, rej) => {
+    const r = indexedDB.open('coachSync', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }).catch(e => { idbOK = false; idbP = null; throw e; }));
+}
+// IndexedDB가 응답하지 않으면 3초 뒤 포기한다 (받기가 영영 멈추지 않게)
+const within = (p, ms = 3000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('idb timeout')), ms))]);
+const KV_FAIL = Symbol('kv-fail');
+async function kvGet(k, failMark) {
+  try { const db = await within(idb()); return await within(new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); })); }
+  catch (e) { return failMark ? KV_FAIL : undefined; }
+}
+async function kvSet(k, v) {
+  try { const db = await within(idb()); await within(new Promise((res, rej) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); })); return true; }
+  catch (e) { return false; }
+}
+const baseKey = () => 'base:' + user.id;
+// 기준본은 그 판의 표시(tag = 서버 버전 / 본 판)와 함께. 아는 판과 다르면 쓰지 않는다 (다른 탭·저장 실패 → 2자 비교, R31)
+async function getBase(tag) { return idbOK ? SYNC.baseFor(await kvGet(baseKey()), tag) : null; }
+function setBase(d, tag) { if (idbOK && tag != null) kvSet(baseKey(), { tag, data: clone(d) }); }
+// 보관본도 계정별 (결정 8). IndexedDB가 한 번 느리거나 실패해도 기기 저장(1개)으로 이어 가고, 다음엔 다시 IndexedDB를 쓴다
+const bakIdbKey = () => 'backups:' + ACC.acctOf(curUid);
+// bakState: 'loading' 읽는 중 / 'ok' IndexedDB 목록을 읽음 / 'fail' 읽지 못함. 'ok'가 아니면 IndexedDB 목록을 덮어쓰지 않는다
+let bakState = 'loading';
+const lsBaks = who => { try { const v = JSON.parse(localStorage.getItem(ACC.bakKey(who)) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+const mergeBaks = (...ls) => { const m = new Map(); for (const l of ls) for (const b of l || []) if (b && b.at != null && !m.has(b.at + '|' + b.why)) m.set(b.at + '|' + b.why, b); return [...m.values()].sort((a, b) => b.at - a.at).slice(0, 5); };
+async function loadBaks() {
+  const who = curUid, key = bakIdbKey();
+  bakState = 'loading';
+  const v = idbOK ? await kvGet(key, true) : KV_FAIL;
+  if (who !== curUid) return;
+  const pending = bakList;                         // 읽는 동안 새로 남긴 보관본
+  if (v === KV_FAIL) { bakState = 'fail'; bakList = mergeBaks(pending, lsBaks(who)); return; }
+  bakState = 'ok';
+  const list = mergeBaks(Array.isArray(v) ? v : [], pending, lsBaks(who));
+  bakList = list;
+  if (stable(list) !== stable(Array.isArray(v) ? v : [])) kvSet(key, list);
+}
+const stable = x => JSON.stringify(x);
+// R9: 이 기기 데이터를 바꾸기 직전마다 지금 데이터를 보관본으로 (최근 5개, IndexedDB를 못 쓰면 1개). 같은 내용이면 남기지 않는다
+function backup(d, why, next) {
+  if (!d || SYNC.isEmptyData(d) && !(d.products || []).length) return;
+  if (next && SYNC.sameContent(d, next)) return;
+  if (bakList.some(b => SYNC.sameContent(d, b.data))) return;
+  const item = { at: Date.now(), why, data: clone(d) };
+  bakList = [item, ...bakList].slice(0, idbOK ? 5 : 1);
+  const list = bakList, key = bakIdbKey(), lsKey = ACC.bakKey(curUid);
+  // 기존 목록을 다 읽기 전(또는 읽기 실패)에는 IndexedDB를 덮지 않고 기기 저장소에 최근 것만 둔다 (다 읽은 뒤 합쳐 씀)
+  if (idbOK && bakState === 'ok') kvSet(key, list).then(ok => { if (!ok) saveBakLS(list, lsKey); });
+  else saveBakLS(list, lsKey);
+}
+// IndexedDB 저장 실패: 최근 1개를 기기 저장소에도 둔다 (idbOK는 그대로 → 다음엔 다시 IndexedDB)
+function saveBakLS(list, lsKey) { try { localStorage.setItem(lsKey, JSON.stringify(list.slice(0, 1))); } catch (e) { } }
+
+// ---------- 상태 글자 ----------
+function setSt(t, red) { const el = $('syncSt'); if (!el) return; el.textContent = t; el.classList.toggle('red', !!red); el.setAttribute('role', red ? 'button' : 'status'); el.tabIndex = red ? 0 : -1; }
+const stOK = () => user && acc().mode === 'basic' ? '저장됨(기본)' : '저장됨';
+function showBlocked() {
+  if (blocked === 'later' || blocked === 'conflict') setSt('확인 필요 · 클라우드에 안 올라감', true);
+  else if (blocked === 'account') setSt('계정 확인 필요 · 클라우드에 안 올라감', true);
+  else if (blocked === 'stuck') setSt('동기화 확인 필요', true);
+}
+function onStClick() {
+  if (!blocked) return;
+  if (blocked === 'later' && conflict) {           // 옛 카드 대신 지금 데이터로 다시 계산
+    const r = SYNC.merge(conflict.base, S, conflict.server, { owner: user.id, dev: DEV.id, devName: DEV.name });
+    if (!r.conflicts.length) { const c = conflict; conflict = null; blocked = null; return applyMerged(r.data, r, c.server, c.sv, 'merge'); }
+    conflict.r = r; for (const k of Object.keys(conflict.picks)) if (!r.conflicts.some(x => x.key === k)) delete conflict.picks[k];
+    return openConflict();
+  }
+  if (blocked === 'account' && acctCtx) return openAccount();
+  blocked = null; fails = 0; cloudPull(true);
+}
+$('syncSt')?.addEventListener('click', onStClick);
+$('syncSt')?.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') onStClick(); });
+
+function setUser(u) {
+  const was = user?.id; user = u || null;
+  if (was !== user?.id) {
+    EP.bump();                                     // 앞 계정에서 시작한 받기·올리기 응답은 모두 버린다
+    pulling = null; pushing = false; pullAgain = false; pushAgain = false;
+    switchAccount(user?.id || null);
+    pulledOK = false; blocked = null; conflict = null; acctCtx = null; fails = 0; lastPull = 0; srvData = null; lastSv = null; guestAsked = false; clearTimeout(pushT);
+  }
+}
+// 계정이 바뀌면 그 계정의 기기 데이터·동기화 정보·보관본으로 바꾼다 (앞 계정 데이터는 그 계정 키에 그대로 남음)
+function switchAccount(uid) {
+  if ((uid || null) === curUid) return;
+  if (askDone) askDone('reload');
+  if ($('sheet').classList.contains('open')) closeSheet();
+  curUid = uid || null;
+  swapS(load()); editSeq++;
+  const n = loadSync(); SY.dirty = n.dirty; SY.acc = n.acc;
+  lastNotes = []; bakList = [];
+  loadBaks().then(() => { if (tab === 'more') render(); });
+  legacyFixed = []; loadLegacyFixed();
+  $('migErr').hidden = dKey() !== ACC.LEGACY;
+  render();
+}
 function accountHtml() {
   if (!window.APP_CONFIG?.SUPABASE_URL) return '';
-  return `<h2>계정 · 동기화</h2><div class="card">${user ? `<p>${esc(user.email)} 로그인됨 · 폰과 PC에서 같은 데이터를 봐요.</p><button class="btn" data-act="logout">로그아웃</button>`
-    : `<p class="meta">로그인하면 데이터가 클라우드에 저장돼서 폰을 바꿔도 그대로예요.</p><label for="aEmail">이메일</label><input id="aEmail" type="email" autocomplete="email"><label for="aPw">비밀번호 (6자 이상)</label><input id="aPw" type="password" autocomplete="current-password">
-    <div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="login">로그인</button><button class="btn" data-act="signup">처음 가입</button></div>`}</div>`;
+  const a = user ? acc() : null;
+  const sv = !user ? '' : a.mode === 'basic' ? '준비 전' : a.mode === 'ver' ? (a.ver != null ? '켜짐' : '확인 중') : '확인 중';
+  const ver = `<p class="meta">앱 ${APP_VER}${user ? ` · 서버 버전 확인: <b>${sv}</b>` : ''}</p>`;
+  const basic = user && a.mode === 'basic' ? `<p class="meta hi">서버 준비 전 · 기본 동기화로 저장 중이에요. 폰과 PC를 동시에 쓰면 드물게 한쪽 내용이 덮일 수 있어요. 안내에 따라 SQL을 실행해 주세요.</p>` : '';
+  const warn = blocked ? `<p class="meta"><b class="over">${blocked === 'account' ? '계정 확인이 필요해요' : '동기화 확인이 필요해요'} · 지금은 클라우드에 안 올라가요</b></p><button class="btn" data-act="syncOpen">확인하기</button>` : '';
+  const notes = lastNotes.length ? `<details class="fold"><summary>최근 합치기 안내 ${lastNotes.length}건</summary>${lastNotes.map(t => `<p class="meta">${esc(t)}</p>`).join('')}</details>` : '';
+  const fixed = legacyFixed.map(f => `<div class="row" style="padding:6px 0"><span class="grow meta">옛 버전 원본 (옮기기 전, 지워지지 않음)${f.at ? ' · ' + esc(when(f.at)) : ''}</span><button class="btn" data-act="restoreLegacy" data-k="${esc(f.k)}">되살리기</button></div>`).join('');
+  const baks0 = bakList.length ? `<h2>이 기기의 이전 상태 <small>최근 ${idbOK ? 5 : 1}개</small></h2><div class="card">${bakList.map((b, i) => `<div class="row" style="border-top:${i ? '1px solid var(--line)' : '0'};padding:6px 0"><span class="grow meta">${esc(when(b.at))} · ${esc(b.why)}<br>회원 ${(b.data.members || []).length}명 · 레슨 처리 ${(b.data.lessons || []).filter(l => l.status && l.status !== 'plan').length}건</span><button class="btn" data-act="restore" data-at="${esc(b.at)}">되살리기</button></div>`).join('')}
+    ${idbOK ? '' : '<p class="meta">이 기기는 보관본을 1개만 둬요.</p>'}</div>` : (idbOK ? '' : '<p class="meta">이 기기는 보관본을 1개만 둬요.</p>');
+  const mig = dKey() === ACC.LEGACY ? '<p class="meta"><b class="over">기기 저장 공간이 부족해 새 저장 방식으로 옮기지 못했어요.</b> 데이터는 그대로 있고 지금까지처럼 저장하고 있어요. 백업 파일을 받아 두세요.</p>' : '';
+  const baks = baks0 + (fixed ? `<h2>옛 버전 원본</h2><div class="card">${fixed}</div>` : '');
+  if (!user && curUid) return `<h2>계정 · 동기화</h2><div class="card"><p>로그인했던 계정의 이 기기 데이터를 보고 있어요 (인터넷 연결 전).</p>${ver}${mig}<p class="meta">연결되면 클라우드와 맞춰요.</p><button class="btn" data-act="logout">로그아웃</button></div>${baks}`;
+  return `<h2>계정 · 동기화</h2><div class="card">${user ? `<p>${esc(user.email)} 로그인됨 · 폰과 PC에서 같은 데이터를 봐요.</p>${ver}${mig}${basic}${warn}${notes}${recoveryPending ? '<button class="btn pri" data-act="pwReopen">새 비밀번호 정하기</button> ' : ''}<button class="btn" data-act="logout">로그아웃</button>`
+    : `${ver}<p class="meta">로그인하면 데이터가 클라우드에 저장돼서 폰을 바꿔도 그대로예요.</p><label for="aEmail">이메일</label><input id="aEmail" type="email" autocomplete="email"><label for="aPw">비밀번호 (6자 이상)</label><input id="aPw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="login">로그인</button><button class="btn" data-act="signup">처음 가입</button></div>
+    <button class="btn" style="width:100%;margin-top:8px" data-act="pwForgot">비밀번호를 잊었어요</button>`}</div>${baks}`;
 }
+const when = t => { const d = new Date(t); return `${md(ymd(d))} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
+let initing = false, importTry = 0, recoveryShown = false;
+const SB_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 async function initCloud() {
-  const C = window.APP_CONFIG; if (!C?.SUPABASE_URL) return;
+  const C = window.APP_CONFIG; if (!C?.SUPABASE_URL) return startGen();
+  if (initing || sb) return; initing = true;
   try {
-    const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
-    sb = createClient(C.SUPABASE_URL, C.SUPABASE_KEY);
-    const { data } = await sb.auth.getSession(); user = data.session?.user || null;
-    sb.auth.onAuthStateChange((_e, s) => { const was = user; user = s?.user || null; if (user && !was) cloudPull(); render(); });
-    if (user) await cloudPull();
-  } catch (e) { $('syncSt').textContent = '오프라인'; }
+    // 실패한 모듈 불러오기를 브라우저가 기억할 수 있어, 다시 시도할 때는 주소에 번호를 붙인다
+    const { createClient } = await import(SB_URL + (importTry ? '?retry=' + importTry : ''));
+    const client = createClient(C.SUPABASE_URL, C.SUPABASE_KEY);
+    // 재설정 메일 링크(PASSWORD_RECOVERY)를 놓치지 않게 getSession보다 먼저 듣는다
+    client.auth.onAuthStateChange((ev, s) => {
+      if (ev === 'PASSWORD_RECOVERY') setTimeout(openPwReset, 0);
+      if (ev === 'INITIAL_SESSION' || !sb) return;
+      const was = user?.id; setUser(s?.user || null); if (user && user.id !== was) cloudPull(true); render();
+    });
+    const { data, error } = await client.auth.getSession();
+    sb = client; setUser(data.session?.user || null);
+    // 로그인 정보가 확실히 없으면(오류 없이 빈 세션) 로그인 전 화면으로. 오프라인 등으로 확인 못 하면 이 계정 데이터를 그대로 보여 준다
+    if (!user && curUid && !error) switchAccount(null);
+    if (RECOVERY && user) setTimeout(openPwReset, 0);
+    if (user) await cloudPull(true); else setSt('이 기기에 저장됨');
+  } catch (e) { importTry++; sb = null; setSt('오프라인 · 이 기기에 저장됨'); }
+  initing = false;
+  startGen();                                      // R15: 첫 받기가 끝난 뒤(성공·실패) 레슨 자동 생성
   render();
 }
 async function doAuth(mode) {
   const email = $('aEmail').value.trim(), password = $('aPw').value; if (!email || password.length < 6) return toast('이메일과 6자 이상 비밀번호를 넣어주세요');
-  const r = mode === 'up' ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
-  if (r.error) return toast(r.error.message.includes('confirm') ? '가입 확인 메일을 먼저 눌러주세요' : '로그인 실패: ' + r.error.message);
+  if (!sb) { initCloud(); return toast('인터넷에 연결된 뒤 다시 눌러 주세요'); }
+  let r; try { r = mode === 'up' ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password }); } catch (e) { return toast('인터넷 연결을 확인해 주세요'); }
+  if (r.error) {
+    const m = String(r.error.message || '');
+    return toast(/confirm/i.test(m) ? '가입 확인 메일을 먼저 눌러주세요' : /already registered|already exists/i.test(m) ? '이미 가입된 이메일이에요. 로그인해 주세요' : /invalid login/i.test(m) ? '이메일이나 비밀번호가 맞지 않아요' : r.error.status === 429 ? '잠시 뒤 다시 해 주세요' : '로그인 실패: ' + m);
+  }
   if (mode === 'up' && !r.data.session) return toast('가입 확인 메일을 보냈어요. 메일의 링크를 누른 뒤 로그인하세요');
   toast('로그인했어요');
 }
-async function cloudPull() {
-  if (!sb || !user) return;
-  $('syncSt').textContent = '동기화 중…';
-  const { data, error } = await sb.from('coach_state').select('data,updated_at').eq('user_id', user.id).maybeSingle();
-  if (error) { $('syncSt').textContent = '동기화 실패'; return; }
-  if (data && (data.data?.savedAt || 0) > (S.savedAt || 0)) { S = { ...blank(), ...data.data }; save(true); render(); }
-  else if (S.members.length) await cloudPush(true);
-  $('syncSt').textContent = '저장됨';
+// ---------- 비밀번호 재설정 (결정 8-5) ----------
+// 계정이 있는지 없는지는 알려 주지 않는다 (늘 같은 문구). 인터넷 문제만 따로 알린다
+async function pwForgot() {
+  const email = ($('aEmail')?.value || '').trim();
+  if (!/^[^@\s]+@[^@\s]+$/.test(email)) return toast('이메일을 먼저 넣어 주세요');
+  if (!sb) return toast('인터넷에 연결된 뒤 다시 눌러 주세요');
+  let r = null;
+  try { r = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }); } catch (e) { r = { error: e }; }
+  const net = navigator.onLine === false || /fetch|network/i.test(String(r?.error?.name || '') + String(r?.error?.message || ''));
+  const many = r?.error?.status === 429 || /rate limit|too many/i.test(String(r?.error?.message || ''));
+  toast(net ? '메일을 보내지 못했어요. 인터넷 연결을 확인해 주세요' : many ? '요청이 많아 잠시 뒤 다시 해 주세요 (몇 분 뒤)' : '메일을 보냈어요. 메일함을 확인해 주세요');
 }
+let recoveryPending = false;                       // 재설정 링크로 들어왔지만 아직 새 비밀번호를 정하지 않음 (창을 닫아도 다시 열 수 있게)
+function openPwReset() {
+  if (recoveryShown || !sb) return; recoveryShown = true; recoveryPending = true;
+  if (askDone) askDone('reload');
+  openSheet('새 비밀번호', `<p class="meta">새 비밀번호를 두 번 넣어 주세요 (6자 이상).</p>
+  <label for="pw1">새 비밀번호</label><input id="pw1" type="password" autocomplete="new-password">
+  <label for="pw2">한 번 더</label><input id="pw2" type="password" autocomplete="new-password">
+  <button class="btn pri" style="width:100%;margin-top:12px" data-act="pwSave">비밀번호 바꾸기</button>`);
+  $('shBody').dataset.lesson = '';
+}
+let pwSaving = false;
+async function pwSave() {
+  if (pwSaving) return;                            // 두 번 눌러도 한 번만
+  const a = $('pw1')?.value || '', b = $('pw2')?.value || '';
+  if (a.length < 6) return toast('6자 이상으로 넣어 주세요');
+  if (a !== b) return toast('두 비밀번호가 달라요');
+  pwSaving = true;
+  try {
+    const { error } = await sb.auth.updateUser({ password: a });
+    if (error) {
+      const c = String(error.code || '') + ' ' + String(error.message || '');
+      return toast(/same_password|different from the old/i.test(c) ? '지금 비밀번호와 다른 비밀번호로 해 주세요'
+        : /weak_password|weak|at least/i.test(c) ? '더 어려운 비밀번호로 해 주세요 (영문·숫자를 섞어 6자 이상)'
+        : /session|expired|jwt/i.test(c) ? '메일 링크가 만료됐어요. 로그인 화면에서 비밀번호 재설정을 다시 요청해 주세요'
+        : '바꾸지 못했어요. 잠시 뒤 다시 해 주세요');
+    }
+    recoveryShown = false; recoveryPending = false; closeSheet();
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    toast('비밀번호를 바꿨어요');
+  } catch (e) { toast('바꾸지 못했어요. 인터넷 연결을 확인해 주세요'); }
+  finally { pwSaving = false; }
+}
+// ---------- 로그아웃 (결정 8-2): 안 올린 변경은 먼저 올리고(최대 8초), 못 올리면 경고 ----------
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const LOGOUT_WAIT = 8000;
+async function flushPush() {
+  const end = Date.now() + LOGOUT_WAIT;
+  const left = () => Math.max(0, end - Date.now());
+  const idle = () => ACC.waitUntil(() => !pushing && !pulling, { timeout: left() });
+  for (let i = 0; i < 3 && SY.dirty && !blocked && sb && user; i++) {
+    if (!(await idle())) return false;
+    if (!pulledOK) { cloudPull(true); if (!(await idle()) || !pulledOK) return false; }
+    if (!SY.dirty || blocked) break;
+    pushGo();                                      // 끝없이 기다리지 않게 await 대신 상한 안에서 끝나길 기다림
+    if (!(await idle())) return false;
+  }
+  return !SY.dirty;
+}
+const authKeys = () => { try { return Object.keys(localStorage).filter(k => /^sb-.*-auth-token$/.test(k)); } catch (e) { return []; } };
+let loggingOut = false;
+async function doLogout() {
+  if (loggingOut) return; loggingOut = true;
+  try {
+    if (SY.dirty && sb && user) { setSt('올리는 중… (최대 8초)'); await flushPush(); }
+    if (SY.dirty) setSt('확인 필요 · 클라우드에 안 올라감', true);
+    if (SY.dirty && await ask(['아직 클라우드에 안 올라간 내용이 있어요. 이 기기에는 남아 있어요.', '같은 계정으로 다시 로그인하면 보이고, 그때 클라우드에 맞춰져요.'], { okLabel: '그래도 로그아웃', title: '로그아웃할까요?' }) !== 'ok') { if (user) setSt(SY.dirty ? '이 기기에 저장됨 · 클라우드에 안 올라감' : stOK(), SY.dirty); return; }
+    if ($('sheet').classList.contains('open')) closeSheet();
+    try { if (sb) await Promise.race([sb.auth.signOut({ scope: 'local' }), sleep(3000)]); } catch (e) { }
+    // 라이브러리가 (오프라인 등으로) 세션을 못 지웠어도 이 기기의 로그인 정보는 직접 지운다 (다음 실행에 앞 계정 데이터가 보이지 않게)
+    for (const k of authKeys()) { try { localStorage.removeItem(k); } catch (e) { } }
+    const stuck = authKeys().length > 0;
+    setUser(null); switchAccount(null); render(); setSt('이 기기에 저장됨');
+    toast(stuck ? '로그아웃했지만 이 기기의 로그인 정보를 지우지 못했어요. 앱을 다시 열어 확인해 주세요' : '로그아웃했어요');
+  } finally { loggingOut = false; }
+}
+
+// 서버 함수가 없다는 오류 (SQL 실행 전)
+const noFn = e => !!e && (e.code === 'PGRST202' || e.code === '42883' || /could not find the function|function .* does not exist/i.test(e.message || ''));
+const noCol = e => !!e && (e.code === '42703' || /column .*version.* does not exist/i.test(e.message || ''));
+const marker = row => row ? `${row.updated_at}|${row.data?.dev || ''}|${row.data?.savedAt || 0}` : null;
+const busy = () => $('sheet').classList.contains('open') || $('ask').classList.contains('open');
+
+// ---------- 받기 (R6·R7) ----------
+async function cloudPull(force) {
+  if (!sb || !user) return false;
+  if (pushing || pulling) { pullAgain = true; return pulling || false; }
+  if (!force && Date.now() - lastPull < 10000) return false;
+  lastPull = Date.now();
+  const ep = EP.take();
+  const me = (async () => {
+    setSt('동기화 중…');
+    const { data: row, error } = await sb.from('coach_state').select('*').eq('user_id', user.id).maybeSingle();
+    if (!EP.ok(ep) || !user) return false;         // 그사이 계정이 바뀜: 앞 계정 응답은 버린다
+    if (error) throw error;
+    pulledOK = true;
+    await handleRow(row, ep);
+    return EP.ok(ep);
+  })();
+  pulling = me;
+  try { return await me; }
+  catch (e) { if (!EP.ok(ep)) return false; lastPull = 0; console.warn('pull failed', e?.code || ''); setSt(pulledOK ? '동기화 실패 · 이 기기에 저장됨' : '이 기기에 저장됨 · 연결되면 맞춰요'); return false; }
+  finally {
+    if (!EP.ok(ep)) return;                        // 새 계정의 상태는 건드리지 않음
+    pulling = null;
+    if (pushAgain) { pushAgain = false; cloudPush(true); }
+    else if (pullAgain) { pullAgain = false; setTimeout(() => cloudPull(true), 0); }
+  }
+}
+async function handleRow(row, ep) {
+  const live = () => EP.ok(ep) && !!user;         // await 뒤마다 확인: 계정이 바뀌었으면 아무것도 쓰지 않는다
+  let a = acc();
+  const mode = row ? ('version' in row ? 'ver' : 'basic') : (a.mode || 'ver');
+  let prevTag = null;
+  if (a.mode !== mode) { if (a.mode === 'basic' && mode === 'ver') { prevTag = a.seen; a.ver = null; } a.mode = mode; syncStore(); }   // 서버 준비 후 처음: R10처럼 처음 맞춤 (그 전 판의 기준본이 있으면 3자 비교)
+  const sv = !row ? 0 : mode === 'ver' ? +row.version : marker(row);
+  srvData = row?.data || null; lastSv = sv;
+  if (row?.data) delete srvData.syncWhy;          // 서버에 남은 합치기 표시는 이 기기로 가져오지 않는다
+  if (blocked === 'later' && conflict && conflict.sv === sv) {   // 같은 서버 판: 이 기기에서 고친 것으로 충돌이 풀렸는지만 다시 본다
+    const r = SYNC.merge(conflict.base, S, conflict.server, { owner: user.id, dev: DEV.id, devName: DEV.name });
+    if (r.conflicts.length) { conflict.r = r; return showBlocked(); }
+    if (busy()) { pendingApply = true; return showBlocked(); }
+    const c = conflict; conflict = null; blocked = null; applyMerged(r.data, r, c.server, sv, 'merge'); return;
+  }
+  if (blocked === 'conflict' || blocked === 'account') return showBlocked();
+  // 결정 8-4: 이 계정 기기 데이터가 비어 있고 로그인 전 데이터가 있으면 가져올지 묻는다 (자동으로 섞지 않음)
+  if (!guestAsked && SYNC.isEmptyData(S)) {
+    let g = null; try { g = JSON.parse(localStorage.getItem(ACC.dataKey(null)) || 'null'); } catch (e) { }
+    if (ACC.guestOffer({ guest: g, local: S, server: row?.data || null, uid: user.id }) === 'ask') {
+      if (busy()) { pendingApply = true; setSt('확인 필요'); return; }
+      guestAsked = true;
+      const who = user.id;
+      const r = await ask([`이 기기에 로그인 전 데이터가 있어요 (회원 ${(g.members || []).length}명).`, '이 계정으로 가져올까요? 가져오지 않으면 로그아웃했을 때 다시 보여요.'], { okLabel: '이 계정으로 가져오기', title: '로그인 전 데이터' });
+      if (!live() || user.id !== who) return;
+      if (r === 'ok') {
+        const next = { ...blank(), ...g, owner: who };
+        delete next.legacyTo;   // 기기 전용 표시는 계정 데이터·서버로 가져가지 않음
+        if (ACC.moveGuest(LS, who, next)) { swapS(next); SY.dirty = true; syncStore(); backup(g, '로그인 전 데이터 가져오기 전'); render(); toast('로그인 전 데이터를 이 계정으로 가져왔어요'); }
+        else toast('가져오지 못했어요 (기기 저장 실패). 로그인 전 데이터는 그대로 있어요');
+      }
+    } else guestAsked = true;
+  }
+  a = acc();
+  const known = mode === 'ver' ? a.ver : a.seen;
+  const base = row ? (await getBase(known)) || (prevTag != null ? await getBase(prevTag) : null) : null;
+  if (!live()) return;
+  a = acc();                                       // 기다리는 동안 다른 탭이 동기화 정보를 바꿨을 수 있음
+  const P = SYNC.pullPlan({ local: S, server: row?.data, hasRow: !!row, serverVer: sv, known, dirty: SY.dirty, uid: user.id, hasBase: !!base });
+  if ((P.act === 'replace' || P.act === 'merge') && busy()) { pendingApply = true; fails = 0; setSt('새 내용 있음'); return; }   // R8: 창을 닫은 뒤 바꿈
+  pendingApply = false;
+  if (P.act === 'none') { setSt(stOK()); if (!S.owner && !SYNC.isEmptyData(S)) { S.owner = user.id; save('recv'); } return; }
+  if (P.act === 'push') {
+    if (row) setKnown(sv);                         // 서버 회원 0명 / 같은 버전: 그 판 기준으로 올림
+    else { a.ver = null; a.seen = null; syncStore(); }   // 서버 줄이 없음: 아는 버전을 버리고 새로 넣기(0)
+    if (row && P.claim) setBase(row.data, sv);
+    S.owner = user.id; SY.dirty = true; syncStore(); save('recv');
+    return pushGo();
+  }
+  if (P.act === 'adopt') { setKnown(sv); setBase(row.data, sv); SY.dirty = false; S.owner = user.id; syncStore(); save('recv'); setSt(stOK()); return; }
+  if (P.act === 'replace') return replaceWith(row.data, sv, '다른 기기 내용 받음');
+  if (P.act === 'merge') return doMerge(P.twoWay ? null : base, row.data, sv);
+  if (P.act === 'account' && busy() && blocked !== 'account') { pendingApply = true; setSt('계정 확인 필요'); return; }
+  if (P.act === 'account') { acctCtx = { why: P.why, server: row?.data || null, sv, hasRow: !!row }; blocked = 'account'; showBlocked(); return openAccount(); }
+}
+function setKnown(sv) { const a = acc(); if (a.mode === 'basic') a.seen = sv; else a.ver = sv; syncStore(); }
+// 화면을 바꾸기 전: 떠 있는 되돌리기 토스트는 옛 객체를 고치므로 닫는다 (R8, S10)
+function swapS(next) { hideToast(); unlockedId = null; S = next; }
+// 서버 내용으로 바꾸기 (R7-3). 기록(hist)은 합집합 (이 기기에만 있던 기록이 있으면 다시 올림)
+function replaceWith(server, sv, why) {
+  const next = { ...blank(), ...clone(server) }; delete next.syncWhy;
+  next.hist = SYNC.unionHist(S.hist, next.hist);
+  const extra = next.hist.length > (server.hist || []).length;
+  backup(S, why, next);
+  swapS(next); S.owner = user.id;
+  setKnown(sv); setBase(server, sv); SY.dirty = extra; syncStore();
+  save('recv'); render(); setSt(stOK());
+  if (extra) cloudPush(true);
+}
+// 합치기 (R7-4). 충돌이 있으면 충돌 화면, 없으면 합친 내용으로 바꾸고 올린다
+function doMerge(base, server, sv) {
+  const r = SYNC.merge(base, S, server, { owner: user.id, dev: DEV.id, devName: DEV.name });
+  console.info(`merge: conflicts=${r.conflicts.length} notes=${r.notes.length}`);
+  if (r.conflicts.length) {
+    // 같은 서버 판을 다시 합칠 때만 고른 것을 이어 쓴다 (새 판이면 처음부터)
+    const keep = conflict && conflict.sv === sv ? conflict.picks : {};
+    const picks = Object.fromEntries(Object.entries(keep).filter(([k]) => r.conflicts.some(c => c.key === k)));
+    conflict = { r, base, server, sv, picks };
+    blocked = 'conflict'; showBlocked(); return openConflict();
+  }
+  if (blocked === 'later' || blocked === 'conflict') blocked = null;   // 충돌이 저절로 풀림 → 다시 올린다
+  conflict = null;
+  applyMerged(r.data, r, server, sv, 'merge');
+  const st = SYNC.mergeStats(r.mine, S);
+  const parts = [st.lessons ? `레슨 처리 ${st.lessons}건` : '', st.payments ? `결제 ${st.payments}건` : ''].filter(Boolean).join(', ');
+  const rp = r.notes.filter(n => n.code === 'replay').map(n => `${S.members.find(m => m.id === n.mid)?.name || ''} 남은 ${n.left}회`);
+  if (parts || lastNotes.length) toast(`다른 기기 내용과 합쳤어요${parts ? ` · ${parts} 더함` : ''}${rp.length ? ` · ${rp.join(', ')}` : ''}${lastNotes.length ? ' · 자세히: 더보기 › 계정 · 동기화' : ''}`);
+}
+function applyMerged(data, r, server, sv, why, picked = []) {
+  data.hist.push(...SYNC.syncHist(S, data, { now: Date.now(), skip: picked }));
+  lastNotes = noteLines(r.notes, data);
+  backup(S, '합치기', data);
+  swapS({ ...blank(), ...data }); S.owner = user.id; S.dev = DEV.id; S.devName = DEV.name; S.syncWhy = why;
+  setKnown(sv); setBase(server, sv); SY.dirty = !SYNC.sameContent(S, server); syncStore();
+  save('recv'); render();
+  if (SY.dirty) cloudPush(true); else setSt(stOK());
+}
+function noteLines(notes, d) {
+  const nm = n => (n.mid && d.members.find(m => m.id === n.mid)?.name) || (n.gid && d.groups.find(g => g.id === n.gid)?.name) || '';
+  const out = [];
+  for (const n of notes) {
+    if (n.code === 'keptDeleted') out.push(`${n.side === 'mine' ? '다른 기기' : '이 기기'}에서 지운 ${nm(n)} ${md(n.date)} 레슨을 ${n.side === 'mine' ? '이 기기' : '다른 기기'}에서 ${BADGE[n.status]?.[0] || n.status} 처리해서 남겼어요`);
+    else if (n.code === 'slotsUnion') out.push('다른 기기에서 지운 고정 시간이 다시 보이면 지워 주세요');
+    else if (n.code === 'replay') out.push(`${nm(n)}: 한 기기의 재등록·결제와 다른 기기의 레슨 처리를 순서대로 합쳤어요 · 남은 ${n.left}회`);
+    else if (n.code === 'lww') out.push(`${nm(n)} ${({ name: '이름', memo: '메모', phone: '연락처', rest: '상태', due: '결제예정' })[n.field] || '정보'}: 양쪽에서 고쳐서 나중에 고친 쪽으로 했어요`);
+  }
+  return out;
+}
+
+// ---------- 올리기 (R11~R14, R29) ----------
 function cloudPush(now) {
-  if (!sb || !user) { $('syncSt').textContent = '이 기기에 저장됨'; return; }
-  clearTimeout(pushT); $('syncSt').textContent = '저장 중…';
-  const go = async () => { const { error } = await sb.from('coach_state').upsert({ user_id: user.id, data: S, updated_at: new Date().toISOString() }); $('syncSt').textContent = error ? '저장 실패(다시 시도)' : '저장됨'; if (error) pushT = setTimeout(go, 5000); };
-  if (now) return go(); pushT = setTimeout(go, 1200);
+  if (!sb || !user) { setSt('이 기기에 저장됨'); return; }
+  clearTimeout(pushT);
+  if (now) return pushGo();
+  if (!blocked) setSt('저장 중…');
+  pushT = setTimeout(pushGo, 1200);
 }
+async function pushGo() {
+  clearTimeout(pushT);
+  if (!sb || !user) return;
+  if (!pulledOK) {                                 // R11: 이번에 켠 뒤 받기에 성공하기 전에는 올리지 않음
+    setSt('이 기기에 저장됨 · 연결되면 맞춰요');
+    if (navigator.onLine !== false && !pulling) cloudPull(true);
+    return;
+  }
+  if (blocked) return showBlocked();               // R13·R20: 고르기 전에는 올리지 않음
+  if (pulling || pushing) { pushAgain = true; return; }
+  if (pendingApply) return setSt('새 내용 있음');   // 서버에 새 내용이 있음을 이미 앎: 창을 닫고 합친 뒤 올림
+  if (!SY.dirty) return setSt(stOK());
+  if (S.owner && S.owner !== user.id) return cloudPull(true);   // R18
+  if (SYNC.blankOverwrite(S, srvData)) return askBlank();       // R14
+  const a = acc(), seq = editSeq, ep = EP.take();
+  S.owner = user.id;
+  const snap = clone(S);
+  pushing = true; setSt('저장 중…');
+  let next = null;
+  const gone = () => !EP.ok(ep) || !user;          // 그사이 계정이 바뀜 → 버전·기준본·바뀜 표시를 쓰지 않는다
+  try {
+    if (a.mode !== 'basic') {
+      const { data: v, error } = await sb.rpc('save_coach_state', { p_data: snap, p_version: a.ver ?? 0 });
+      if (gone()) return;
+      if (noFn(error)) { const a2 = acc(); a2.mode = 'basic'; a2.seen = null; syncStore(); console.info('sync: basic mode'); next = 'pull'; }
+      else if (error) throw error;
+      else if (v == null || +v < 0) {               // 다른 기기가 먼저 저장함 → 받기 → 합치기 → 다시 올리기
+        fails++; console.info(`sync: version conflict ${fails}`);
+        if (fails >= 3) { blocked = 'stuck'; return showBlocked(); }
+        next = 'pull';
+      } else done(+v);
+    } else {
+      // 기본 동기화: 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친다 (완전하지 않음 → 설정에 표시)
+      const { data: row, error: e1 } = await sb.from('coach_state').select('*').eq('user_id', user.id).maybeSingle();
+      if (gone()) return;
+      if (e1) throw e1;
+      if (row && 'version' in row) { const a2 = acc(); a2.mode = 'ver'; a2.ver = null; syncStore(); next = 'pull'; }
+      else if (row && marker(row) !== acc().seen) { fails++; if (fails >= 3) { blocked = 'stuck'; return showBlocked(); } next = 'pull'; }
+      else {
+        const { data: up, error } = await sb.from('coach_state').upsert({ user_id: user.id, data: snap, updated_at: new Date().toISOString() }).select('updated_at').maybeSingle();
+        if (gone()) return;
+        if (error) throw error;
+        done(marker({ updated_at: up?.updated_at, data: snap }));
+      }
+    }
+  } catch (e) {
+    if (gone()) return;
+    console.warn('push failed', e?.code || '');
+    setSt('저장 실패(다시 시도)'); pushT = setTimeout(pushGo, 5000);
+  } finally {
+    if (gone()) return;                            // 새 계정의 pushing·다시 받기는 건드리지 않음 (계정 바꿀 때 이미 초기화)
+    pushing = false;
+    if (next === 'pull') cloudPull(true);
+    else if (pullAgain) { pullAgain = false; cloudPull(true); }
+    else if (pushAgain) { pushAgain = false; cloudPush(true); }
+  }
+  function done(sv) {
+    fails = 0; setKnown(sv); setBase(snap, sv); srvData = snap;
+    // 보내는 동안 고친 게 있으면(같은 기기의 다른 탭 포함) 바뀜 표시를 켜 둔 채 다시 올림
+    SY.dirty = editSeq !== seq || !SYNC.sameContent(S, snap);
+    if (S.syncWhy) delete S.syncWhy;
+    syncStore(); save('recv'); setSt(stOK());
+    if (SY.dirty) cloudPush();
+  }
+}
+async function askBlank() {
+  if (busy()) return setSt('확인 필요 · 클라우드에 안 올라감', true);
+  const n = srvData?.members?.length || 0;
+  const ep = EP.take();
+  const r = await ask([`이 기기 데이터가 비어 있어요.`, `클라우드의 회원 ${n}명 데이터를 지우고 비울까요?`], { okLabel: '클라우드도 비우기', fixLabel: '취소하고 클라우드 내용 받기', title: '클라우드 데이터를 비울까요?' });
+  if (r === 'reload' || !EP.ok(ep) || !user || loggingOut) return;                      // 다른 탭이 저장함: 새로 읽은 내용으로 다음 올리기 때 다시 판단
+  if (r === 'ok') { srvData = null; S.syncWhy = 'clear'; save('recv'); return pushGo(); }   // 서버가 비우기 직전 판을 이력에 남기게
+  // 기본: 취소하고 클라우드 내용 받기
+  SY.dirty = false; const a = acc(); a.ver = null; a.seen = null; syncStore();
+  cloudPull(true);
+}
+
+// ---------- 충돌 화면 (R26·R27) ----------
+function openConflict() {
+  if (!conflict) return;
+  const { r, picks } = conflict;
+  const cards = r.conflicts.map(c => conflictCardHtml(SYNC.conflictCard(r, c.key), picks[c.key])).join('');
+  openSheet('동기화 확인', `<p style="font-weight:700;margin:0 0 4px">폰과 PC에서 같은 회원을 다르게 고쳤어요</p>
+  <p class="meta">회원마다 맞는 쪽을 골라 주세요. 다른 내용(레슨 처리, 다른 회원)은 이미 합쳤어요.<br>고르지 않은 쪽도 기록과 클라우드 이전 판에 남아요.</p>${cards}
+  <div class="row" style="margin-top:14px"><button class="btn pri grow" data-act="syncApply" ${r.conflicts.every(c => picks[c.key]) ? '' : 'disabled'}>고른 대로 합치기</button><button class="btn" data-act="syncLater">나중에</button></div>`);
+  $('shBody').dataset.lesson = '';
+}
+function conflictCardHtml(c, pick) {
+  const plan = k => S.products.find(p => p.k === k)?.n || conflict.r.mine.products.find(p => p.k === k)?.n || conflict.r.theirs.products.find(p => p.k === k)?.n || '';
+  const side = x => {
+    const head = `<b>${x.side === 'mine' ? '이 기기' : '다른 기기'} (${esc(x.dev)})</b>${x.savedAt ? ` · ${esc(when(x.savedAt))}에 고침` : ''}`;
+    let body;
+    if (c.kind === 'g') body = x.deleted ? '그룹반 삭제하기' : `반원 ${x.people}명`;
+    else if (x.deleted) body = '삭제하기';
+    else body = `${c.type === 'del' ? '남겨 두기 · ' : ''}등록 ${esc(x.total)}회 · ${md(x.since)} 시작${plan(x.plan) ? ' · ' + esc(plan(x.plan)) : ''} · 남은 ${x.left}/${esc(x.total)}`
+      + (x.pays || []).map(p => `<br>결제 ${md(p.date)} ${p.next ? '선결제 ' : ''}${esc(p.how || '')} ${won(p.amt)}${p.unused ? ' (아직 안 씀)' : ''}${p.only ? ' · <b>이 쪽에만 있음</b>' : ''}`).join('');
+    body += (x.lessons || []).map(l => `<br>${md(l.date)} ${esc(l.time || '')} 레슨: ${esc(BADGE[l.status]?.[0] || (l.status === 'none' ? '없음(삭제)' : l.status))}`).join('');
+    return `<button class="pick ${pick === x.side ? 'on' : ''}" data-act="syncPick" data-k="${esc(c.key)}" data-side="${x.side}" aria-pressed="${pick === x.side}">${head}<div class="meta">${body}</div></button>`;
+  };
+  const sub = c.type === 'del' ? (c.kind === 'g' ? ' — 한쪽에서 그룹반을 삭제했고, 다른 쪽에서 고쳤어요' : ' — 한쪽에서 회원을 삭제했고, 다른 쪽에서 고쳤어요') : '';
+  return `<div class="card" style="margin-top:10px"><b>${esc(c.name)}</b>${esc(sub)}${side(c.mine)}${side(c.theirs)}${c.kind === 'm' && c.type !== 'del' ? '<p class="meta" style="margin-top:6px">이 쪽에만 있는 결제는 고르지 않으면 빠져요(기록에는 남아요).</p>' : ''}</div>`;
+}
+async function applyConflict() {
+  if (!conflict) return;
+  const c = conflict;
+  if (lastSv != null && lastSv !== c.sv) {         // 그사이 서버에 새 판이 생김: 옛 판으로 버전·기준본을 되돌리지 않고 다시 받아 합친다
+    conflict = null; blocked = null; closeSheet();
+    toast('클라우드에 새 내용이 있어 다시 확인할게요');
+    return cloudPull(true);
+  }
+  // 고르는 동안 이 기기에서 고친 것(자동 생성 등)도 넣어 다시 합친다
+  const r = SYNC.merge(c.base, S, c.server, { owner: user.id, dev: DEV.id, devName: DEV.name });
+  const miss = r.conflicts.filter(x => !c.picks[x.key]);
+  if (miss.length) { c.r = r; openConflict(); return toast('새로 고를 항목이 있어요'); }
+  const data = SYNC.applyPicks(r, c.picks, { now: Date.now() });
+  const dropped = r.conflicts.reduce((n, x) => n + SYNC.droppedPays(r, x.key, c.picks[x.key]).length, 0);
+  conflict = null; blocked = null; closeSheet();
+  applyMerged(data, r, c.server, c.sv, 'pick', r.conflicts.filter(x => x.kind === 'm').map(x => x.id));
+  toast(`합쳤어요 · ${r.conflicts.length}건은 고르신 쪽으로 했어요${dropped ? ` · 고르지 않은 쪽 결제 ${dropped}건은 기록에 남았어요. 필요하면 다시 기록하세요` : ''}`);
+}
+
+// ---------- 계정 확인 화면 (R20) ----------
+function openAccount() {
+  if (!acctCtx) return;
+  const n = acctCtx.server?.members?.length || 0;
+  openSheet('계정 확인', `<p style="font-weight:700;margin:0 0 6px">이 기기의 데이터는 다른 계정 것이에요</p>
+  <p class="meta">이 기기에는 회원 ${S.members.length}명의 데이터가 있는데, 지금 로그인한 계정의 클라우드 데이터(회원 ${n}명)와 달라요.</p>
+  <button class="btn pri" style="width:100%;margin-top:10px" data-act="accCloud">클라우드 데이터로 바꾸기${acctCtx.hasRow ? '' : ' (빈 상태)'}</button><p class="meta">이 기기 데이터는 "이전 상태"에 보관돼요</p>
+  ${acctCtx.why === 'foreign' ? `<button class="btn" style="width:100%;margin-top:10px" data-act="accUpload">이 기기 데이터 올리기</button>` : ''}
+  <button class="btn" style="width:100%;margin-top:10px" data-act="logout">로그아웃</button>`);
+}
+async function accChoose(kind) {
+  const c = acctCtx; if (!c) return;
+  if (kind === 'cloud') {
+    acctCtx = null; blocked = null; closeSheet();
+    backup(S, '계정 확인 · 클라우드로 바꿈');
+    swapS({ ...blank(), ...clone(c.server || {}) }); S.owner = user.id; delete S.syncWhy;
+    if (c.hasRow) { setKnown(c.sv); setBase(c.server, c.sv); } else { const a = acc(); a.ver = null; a.seen = null; }
+    SY.dirty = false; syncStore(); save('recv'); render(); setSt(stOK());
+    return toast('클라우드 데이터로 바꿨어요');
+  }
+  const n = c.server?.members?.length || 0;
+  const ep = EP.take();
+  const r = n ? await ask([`클라우드의 회원 ${n}명 데이터는 이전 판으로만 남아요.`, '이 기기 데이터를 올릴까요?'], { okLabel: '올리기', title: '이 기기 데이터 올리기' }) : 'ok';
+  if (r === 'reload' || !EP.ok(ep) || !user) return;
+  if (r !== 'ok') return openAccount();
+  acctCtx = null; blocked = null; closeSheet();
+  S.owner = user.id; S.syncWhy = 'import';
+  if (c.hasRow) { setKnown(c.sv); setBase(c.server, c.sv); }
+  SY.dirty = true; syncStore(); save('recv'); pushGo();
+}
+
+// ---------- 의도한 바꾸기: 파일 불러오기·되살리기 (R23·R24) ----------
+// 올리기·받기가 진행 중이면 끝날 때까지 기다린 뒤 받는다 (최대 약 10초)
+async function pullNow() {
+  for (let i = 0; i < 100 && (pushing || pulling); i++) { if (pulling) await pulling.catch(() => { }); else await new Promise(r => setTimeout(r, 100)); }
+  return cloudPull(true);
+}
+async function replaceIntended(d, why, kind) {
+  const ep = EP.take();
+  if (sb && user && !(await pullNow()) && navigator.onLine !== false) await pullNow();   // 최신 서버 버전 확인 (한 번 더 시도)
+  if (!EP.ok(ep)) return toast('계정이 바뀌어 멈췄어요. 다시 해 주세요');
+  const next = { ...blank(), ...clone(d) };
+  next.hist = SYNC.unionHist(S.hist, next.hist);  // 기록은 잃지 않는다 (합집합)
+  if (user) next.owner = user.id; else delete next.owner;
+  next.hist.push({ t: Date.now(), ev: kind });
+  backup(S, why, next);
+  if (blocked === 'conflict' || blocked === 'later') { conflict = null; blocked = null; closeSheet(); }   // 바꾸기로 충돌 대신 정함
+  swapS(next); S.syncWhy = kind;
+  autoGen(); save(); render();
+}
+async function doRestore(at) {
+  const b = bakList.find(x => String(x.at) === String(at)); if (!b) return;
+  const r = await ask([`${when(b.at)} 상태로 되돌릴까요?`, `${sb && user ? '이 기기와 클라우드, 다른 기기 모두' : '이 기기가'} 이 상태로 바뀌어요. 그 뒤에 한 레슨 처리·결제는 빠지지만, 차감 기록은 그대로 남고 지금 상태는 "이전 상태"에 보관돼요.`], { okLabel: '되살리기', title: '이전 상태 되살리기' });
+  if (r !== 'ok') return;
+  await replaceIntended(b.data, '되살리기', 'restore');
+  toast(`${when(b.at)} 상태로 되살렸어요`);
+}
+
+// 입력 창·확인 창이 닫힌 뒤: 미뤄 둔 바꾸기·합치기를 한다 (R8)
+function sheetClosed() {
+  if (recoveryShown) recoveryShown = false;      // 재설정 창을 닫아도 계정 화면에서 다시 열 수 있게 (recoveryPending)
+  if (blocked === 'conflict') { blocked = 'later'; showBlocked(); }   // 닫기 = 나중에 (R13)
+  uiFree();
+}
+function uiFree() { if (pendingApply && !busy()) { pendingApply = false; cloudPull(true); } }
+
+// ---------- 받는 때 (R6) ----------
+window.addEventListener('focus', () => sb ? cloudPull() : initCloud());
+window.addEventListener('online', () => sb ? cloudPull(true) : initCloud());   // 오프라인으로 켰으면 연결될 때 다시 준비
+// 같은 기기의 다른 탭이 저장하면: 이 탭의 데이터·동기화 정보를 다시 읽는다 (다른 탭에서 한 처리를 덮지 않게)
+window.addEventListener('storage', e => {
+  if (e.key === sKey()) { const n = loadSync(); SY.dirty = n.dirty; SY.acc = n.acc; }
+  if (e.key === dKey() && e.newValue) reloadFromOtherTab(e.newValue);
+});
+// 다른 탭의 저장은 이미 이 기기(localStorage)에 들어가 있어 미룰 수 없다. 열린 시트·확인 창은 옛 데이터를 들고 있으므로
+// 닫고(누르면 다른 탭 내용을 덮게 되므로) 새로 읽은 뒤 다시 누르게 안내한다
+function reloadFromOtherTab(raw) {
+  let next; try { next = { ...blank(), ...JSON.parse(raw) }; } catch (x) { return; }
+  delete next.legacyTo;
+  const wasAsk = !!askDone, wasSheet = $('sheet').classList.contains('open');
+  if (askDone) askDone('reload');
+  if (wasSheet) closeSheet();
+  swapS(next); render();
+  if (wasAsk || wasSheet) toast('다른 창에서 내용이 바뀌어 새로 불러왔어요. 다시 눌러 주세요');
+}
+// 화면이 보이는 동안 1분마다 서버 버전만 확인 (바뀌었을 때만 전체를 받음). 서버 준비 전이면 준비됐는지도 본다
+setInterval(async () => {
+  if (document.hidden || !sb || !user || pulling || pushing || blocked === 'conflict' || blocked === 'account') return;
+  try {
+    const a = acc();
+    const { data, error } = await sb.from('coach_state').select('version,updated_at').eq('user_id', user.id).maybeSingle();
+    if (error && noCol(error)) {                   // 서버 준비 전 (version 칸 없음): 시각만 본다
+      if (a.mode !== 'basic') return;
+      const { data: d2 } = await sb.from('coach_state').select('updated_at').eq('user_id', user.id).maybeSingle();
+      if (d2 && a.seen && !a.seen.startsWith(d2.updated_at + '|')) cloudPull(true);
+      return;
+    }
+    if (error) return;
+    if (a.mode === 'basic') { cloudPull(true); return; }   // 서버가 준비됨 → 버전 확인으로 바꿈 (처음 맞추기)
+    if (data && +data.version !== a.ver) cloudPull(true);
+    else if (!pulledOK) cloudPull(true);
+  } catch (e) { }
+}, 60000);
 
 // ---------- 시작 ----------
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
-autoGen();
+let genDone = false;
+function startGen() { if (genDone) return; genDone = true; autoGen(); render(); }
+// R15: 로그인한 기기는 첫 받기가 끝난 뒤 자동 생성 (5초 넘게 걸리면 기다리지 않음). 로그인 안 한 기기는 바로
+const hasSession = (() => { try { return Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k)); } catch (e) { return false; } })();
 render();
+if (!window.APP_CONFIG?.SUPABASE_URL || !hasSession) startGen(); else setTimeout(startGen, 5000);
+$('migErr').hidden = dKey() !== ACC.LEGACY;
+loadBaks().then(async () => {
+  if (MIG.status === 'kept' && MIG.data && MIG.to === ACC.dataKey(curUid)) backup(MIG.data, '옛 버전 데이터 (옮기지 않고 보관)');
+  await secureLegacy();
+  await loadLegacyFixed();
+  if (tab === 'more') render();
+});
+// 옛 키 비우기 (결정 8-3): 복사본을 IndexedDB에 남겨 다시 읽어 확인 → 안 되면 공간이 될 때만 기기 저장소에 → 그 뒤에만 옛 키를 비운다
+// 옛 데이터 원본은 IndexedDB 'legacy-backup'(:2…)에 { to, raw }로 고정 보관 (보관본 5개처럼 밀려나지 않음, 그 계정에만 보임)
+async function secureLegacy() {
+  if (!['copied', 'same', 'kept', 'failed'].includes(MIG.status) || !MIG.raw || !MIG.to) return;
+  let ok = false;
+  if (idbOK) {
+    let k = 'legacy-backup';
+    for (let i = 2; i < 20; i++) {
+      const cur = await kvGet(k, true); if (cur === KV_FAIL) { k = null; break; }
+      if (cur == null) break;
+      const raw = typeof cur === 'string' ? cur : cur?.raw;
+      if (raw === MIG.raw || (MIG.status === 'failed' && cur?.to === MIG.to)) { ok = true; k = null; break; }   // 이미 있음 (실패 모드는 처음 원본 하나만)
+      k = 'legacy-backup:' + i;
+    }
+    if (k && await kvSet(k, { to: MIG.to, at: Date.now(), raw: MIG.raw })) ok = (await kvGet(k))?.raw === MIG.raw;
+  }
+  if (MIG.status === 'failed') return;              // 옛 키를 그대로 쓰는 중: 비우지 않음
+  if (!ok) { try { const cur = localStorage.getItem(ACC.LEGACY_BAK); if (cur === MIG.raw) ok = true; else if (cur == null) { localStorage.setItem(ACC.LEGACY_BAK, MIG.raw); ok = localStorage.getItem(ACC.LEGACY_BAK) === MIG.raw; } } catch (e) { ok = false; } }
+  if (ok) console.info('storage migrate: legacy secured', ACC.finishLegacy(LS, MIG));
+  // 복사본을 못 남기면 옛 키를 그대로 둔다 (옛 키가 곧 복사본)
+}
+async function loadLegacyFixed() {
+  const who = curUid, mine = ACC.dataKey(who), out = [];
+  if (idbOK) for (let i = 1; i < 20; i++) {
+    const k = i === 1 ? 'legacy-backup' : 'legacy-backup:' + i;
+    const cur = await kvGet(k); if (cur == null) break;
+    if (cur && typeof cur === 'object' && cur.to === mine) out.push({ k, at: cur.at || 0 });
+  }
+  if (who === curUid) { legacyFixed = out; if (tab === 'more') render(); }
+}
+async function doRestoreLegacy(k) {
+  const cur = await kvGet(k); if (!cur || cur.to !== ACC.dataKey(curUid)) return;
+  let d = null; try { d = JSON.parse(cur.raw); } catch (e) { } if (!d) return toast('읽을 수 없어요');
+  delete d.legacyTo;
+  const r = await ask(['옛 버전(옮기기 전) 원본으로 되돌릴까요?', `회원 ${(d.members || []).length}명. 차감 기록은 합쳐서 남고 지금 상태는 "이전 상태"에 보관돼요.`], { okLabel: '되살리기', title: '옛 버전 원본 되살리기' });
+  if (r !== 'ok') return;
+  await replaceIntended(d, '옛 버전 원본 되살리기', 'restore');
+}
+if (LINK_ERR) { setTimeout(() => toast('메일 링크가 만료됐거나 이미 썼어요. 로그인 화면에서 비밀번호 재설정을 다시 요청해 주세요'), 500); try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { } }
 initCloud();
 const dayCheck = () => { if (ymd(new Date()) !== TODAY) { TODAY = ymd(new Date()); autoGen(); render(); } };
 setInterval(dayCheck, 60000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) dayCheck(); }); // 폰을 다시 켰을 때 바로 날짜 반영
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { dayCheck(); sb ? cloudPull() : initCloud(); } }); // 폰을 다시 켰을 때 바로 날짜 반영·받기
 
 // ---------- 다른 방식에서 회원 불러오기 (엑셀·CSV·텍스트) ----------
 const IMP_FIELDS = [
