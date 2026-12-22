@@ -463,6 +463,13 @@ document.addEventListener('click', async e => {
       if (!lid) return;
       if (L.isLocked(lid, todayNow()) && unlockedId !== lid.id) return toast('지난 기록은 "지난 기록 고치기"를 누른 뒤 지울 수 있어요');
       if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; }
+      // Z1: 지난 등록분의 차감 레슨이면 한 번 더 확인 (자동 시작한 날의 pre 레슨처럼 잠기지 않은 경우 포함)
+      const dw = L.delWarns(S, lid);
+      if (dw.length) {
+        const r = await ask(dw.map(w => w.msg), { okLabel: '그래도 삭제', fixLabel: '회원 정보 열기' });
+        if (r === 'fix') return openMember(lid.mid);
+        if (r !== 'ok' || !S.lessons.includes(lid)) return;
+      }
       const i = L.deleteLesson(S, lid, { via: unlockedId === lid.id ? 'fix' : undefined }); if (i < 0) return;
       let sk = null; if (lid.slotId) { const s = S.slots.find(x => x.id === lid.slotId); if (s) { sk = s; s.skip = [...(s.skip || []), lid.date]; } }
       unlockedId = null; save(); closeSheet(); render();
@@ -493,7 +500,8 @@ document.addEventListener('click', async e => {
       // 남은 1회 이상(3차 결정 1): 지금 등록분은 그대로 끝까지 차감하고, 이 결제는 "다음 등록분 결제"(선결제)로 기록.
       //   지금 등록분을 다 쓴 다음 레슨을 진행하면 새 등록분이 자동으로 시작되고 그 레슨에 결제 표시가 붙는다 (logic.js processLesson)
       const m = mem(d.id); if (!m) return;
-      if (L.payBlocked(m)) { if (!undo) toast('방금 처리했어요'); return; }   // 2초 안 다시 누름: 무시 (되돌리기 토스트가 떠 있으면 그대로 둠)                  // 빠른 두 번 누름: 두 번째는 무시 (처리 코드에서도 한 번 더 막음)
+      // 2초 안에 다시 누르면 무시 (처리 코드 logic.js에서도 한 번 더 막음). 되돌리기 토스트가 떠 있으면 덮지 않음
+      if (L.payBlocked(m)) { if (!undo) toast('방금 처리했어요'); return; }
       const today = todayNow(), lr = leftRaw(m), early = lr >= 1;
       const src = $('rSrc')?.value, how = $('rHow').value, planK = $('rPlan').value;
       const ds = [...document.querySelectorAll('[data-rdisc].on')].map(x => S.discounts[+x.dataset.rdisc]);
@@ -527,7 +535,10 @@ document.addEventListener('click', async e => {
     }
     case 'payNext': {
       const m = mem(d.id); if (!m) return;
-      if (L.payBlocked(m)) { if (!undo) toast('방금 처리했어요'); return; }   // 2초 안 다시 누름: 무시 (되돌리기 토스트가 떠 있으면 그대로 둠)                  // 빠른 두 번 누름 무시
+      // 2초 안에 다시 누르면 무시 (처리 코드 logic.js에서도 한 번 더 막음). 되돌리기 토스트가 떠 있으면 덮지 않음
+      if (L.payBlocked(m)) { if (!undo) toast('방금 처리했어요'); return; }
+      // Z2: 남은 1회 이상이면 이 버튼(현재 상품 정가)으로는 기록하지 않음. 갱신 안 된 시트에 버튼이 남아 있어도 여기서 막는다
+      if (!L.payNextAllowed(S, m)) { openMember(m.id); return toast('남은 횟수가 있어요. "결제 기록 (다음 등록분)"에서 상품·할인·결제 방법을 골라 기록해 주세요'); }
       const how = $('pHow')?.value || '미지정';
       if (L.samePayToday(S, m, todayNow(), true) && await ask([`${m.name}님은 오늘 이미 선결제 기록이 있어요.`, '선결제를 한 번 더 기록할까요?'], { okLabel: '한 번 더 기록' }) !== 'ok') return;
       const p = planOf(m.plan), prevDue = m.due;

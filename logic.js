@@ -307,6 +307,15 @@ export function warnsFor(S, l, st, today) {
   return out;
 }
 // "모두 진행" 같은 묶음 처리: 레슨별 확인 + 같은 회원의 같은 날 레슨을 한꺼번에 처리하는 경우(Y3). [{ l, code, msg }]
+// Z1: 레슨 삭제 전 확인. 지난 등록분에서 차감된 레슨을 지우면 지난 등록분 1회가 남은 채로 닫힌다 (상태 되돌리기의 prevUndo와 같은 경우)
+export function delWarns(S, l) {
+  const m = l.mid ? memOf(S, l.mid) : null;
+  if (!m || !HELD.includes(l.status) || inCur(m, l)) return [];
+  return [{ code: 'prevDel', msg: '이 레슨은 지난 등록분이에요. 지우면 지난 등록분 1회가 남은 채로 닫혀요. 지금 남은 횟수는 바뀌지 않아요.' }];
+}
+// Z2: "다음 등록분 미리 결제"(현재 상품 정가)는 남은 0 이하에서만. 남은 1 이상이면 "결제 기록 (다음 등록분)"으로 (상품·할인·수단 선택)
+export const payNextAllowed = (S, m) => leftRaw(S, m) <= 0;
+
 export function batchWarns(S, ls, st, today) {
   const out = ls.flatMap(l => warnsFor(S, l, st, today).map(w => ({ l, ...w })));
   if (!HELD.includes(st)) return out;

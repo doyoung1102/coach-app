@@ -505,6 +505,40 @@ test('Y1: 자동 시작 뒤 지난 등록분(pre) 레슨을 예정·휴강으로
   assert.deepEqual(codes(a, 'ok'), ['prev', 'dup']);        // 다시 진행하려 하면 "지난 등록분" + 같은 날(b) 확인
 });
 
+// ---------- Z1: 지난 등록분 차감 레슨 삭제 전 확인 ----------
+test('Z1: 자동 시작한 날의 pre 레슨(잠기지 않음)을 지우려 하면 확인, 이번 등록분·예정 레슨은 확인 없음, 지워도 숫자·기록 일치', () => {
+  const { m, S, l9, l11 } = early();
+  const a = les('m1', '2026-12-18', '18:00'), b = les('m1', '2026-12-18', '19:00'); S.lessons.push(a, b);
+  proc(S, l9, 'ok'); proc(S, a, 'ok');
+  assert.ok(proc(S, b, 'ok').renew);                        // a: 지난 등록분 10회차(pre), b: 새 1회차
+  assert.equal(L.isLocked(a, '2026-12-18'), false);         // 처리한 날에는 잠기지 않는다
+  assert.deepEqual(L.delWarns(S, a).map(w => w.code), ['prevDel']);
+  assert.match(L.delWarns(S, a)[0].msg, /지우면 지난 등록분 1회가 남은 채로 닫혀요/);
+  assert.deepEqual(L.delWarns(S, l9), ['prevDel'].map(code => ({ code, msg: L.delWarns(S, a)[0].msg })));   // 날짜가 앞인 지난 등록분 레슨도
+  assert.deepEqual(L.delWarns(S, b), []);                    // 이번 등록분 차감 레슨: 지금처럼 두 번 누름만
+  assert.deepEqual(L.delWarns(S, l11), []);                  // 예정 레슨
+  assert.deepEqual(L.delWarns(S, { id: 'g', gid: 'G', date: TODAY, status: 'ok' }), []);   // 그룹 레슨
+  // "그래도 삭제": 지금 남은 횟수는 그대로, 삭제 기록은 l0 = l1
+  const before = L.leftRaw(S, m);
+  const i = check(S, () => L.deleteLesson(S, a, { now: NOW + 9 }), '지난 등록분 레슨 삭제');
+  assert.equal(L.leftRaw(S, m), before);
+  const e = S.hist[S.hist.length - 1];
+  assert.equal(e.ev, 'del'); assert.equal(e.l0, e.l1);
+  check(S, () => L.undeleteLesson(S, a, i, { now: NOW + 10 }), '삭제 되돌리기');
+  assert.equal(a.pre, true); assert.equal(L.numOf(S, m, a), 10);
+});
+
+// ---------- Z2: 남은 1회 이상이면 "다음 등록분 미리 결제" 막음 ----------
+test('Z2: "다음 등록분 미리 결제"는 남은 0 이하에서만 (남은 1 이상은 "결제 기록 (다음 등록분)")', () => {
+  const m = member(); const S = state({ members: [m] });
+  overUsed(S, m, 3);
+  assert.equal(L.payNextAllowed(S, m), false);              // 남은 1
+  overUsed(S, m, 1, 10);
+  assert.equal(L.payNextAllowed(S, m), true);               // 남은 0
+  overUsed(S, m, 1, 11);
+  assert.equal(L.payNextAllowed(S, m), true);               // 남은 -1
+});
+
 // ---------- Y3: 묶음 처리에서 같은 회원 같은 날 여러 건 ----------
 test('Y3: "모두 진행"에 같은 회원의 같은 날 레슨 두 건이 있으면 확인, 다른 회원은 확인 없음', () => {
   const m = member(), m2 = member({ id: 'm2' }); const S = state({ members: [m, m2] });
