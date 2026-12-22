@@ -16,6 +16,10 @@ export const isEnd = m => m.rest === '종료';
 export const isHold = m => (m.rest || '').startsWith('보류');
 export const active = m => !isEnd(m) && !isHold(m);
 const memOf = (S, id) => S.members.find(x => x.id === id);
+// 종료한 회원의 아직 처리 안 한(예정) 레슨: 오늘·주간·일정표에서 숨긴다. 지우지는 않는다
+// (실제로 한 레슨인데 처리만 빠졌을 수 있으므로 회원 화면에서 처리하거나 지울 수 있게 남김). 진행·노쇼 등 이미 처리한 기록은 그대로 보인다
+export const isStale = (S, l) => { if (l.status !== 'plan' || !l.mid) return false; const m = memOf(S, l.mid); return !!m && isEnd(m); };
+export const staleOf = (S, mid) => S.lessons.filter(l => l.mid === mid && isStale(S, l)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
 
 // ---------- 회차 · 남은 횟수 ----------
 // 이번 등록분 레슨인가: 시작일(since) 이후이고, 재등록한 날 이전 등록분으로 넘긴 표시(pre)가 없는 레슨

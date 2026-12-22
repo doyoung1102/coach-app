@@ -330,3 +330,21 @@ test('기록은 백업(JSON)으로 저장했다 불러와도 그대로', () => {
   assert.equal(back.lessons[0].at, NOW);
   assert.equal(L.isLocked(back.lessons[0], TODAY), false);
 });
+
+// ---------- 종료 처리를 늦게 한 회원 ----------
+test('종료한 회원의 예정 레슨만 숨긴다: 지난 날·오늘·앞날 모두, 처리한 기록과 다른 회원·그룹반은 그대로', () => {
+  const S = { members: [{ id: 'e', name: '가짜종료', total: 4, base: 0, since: '2026-12-01', rest: '종료' }, { id: 'h', name: '가짜보류', total: 4, rest: '보류 · 여행' }, { id: 'a', name: '가짜활동', total: 4, rest: '' }], payments: [], hist: [], lessons: [
+    { id: 'today', mid: 'e', date: '2026-12-22', time: '19:00', status: 'plan' }, { id: 'past', mid: 'e', date: '2026-12-15', time: '19:00', status: 'plan' }, { id: 'next', mid: 'e', date: '2026-12-29', time: '19:00', status: 'plan' },
+    { id: 'ok', mid: 'e', date: '2026-12-08', time: '19:00', status: 'ok' }, { id: 'ns', mid: 'e', date: '2026-12-09', time: '19:00', status: 'noshow' }, { id: 'off', mid: 'e', date: '2026-12-10', time: '19:00', status: 'off' },
+    { id: 'hold', mid: 'h', date: '2026-12-22', time: '19:00', status: 'plan' }, { id: 'act', mid: 'a', date: '2026-12-22', time: '19:00', status: 'plan' }, { id: 'grp', gid: 'g', date: '2026-12-22', time: '19:00', status: 'plan' }, { id: 'gone', mid: 'x', date: '2026-12-22', time: '19:00', status: 'plan' }] };
+  const before = JSON.stringify(S);
+  assert.deepEqual(S.lessons.filter(l => L.isStale(S, l)).map(l => l.id).sort(), ['next', 'past', 'today']);
+  assert.deepEqual(L.staleOf(S, 'e').map(l => l.id), ['past', 'today', 'next']);   // 날짜순
+  assert.equal(JSON.stringify(S), before);                                          // 데이터는 건드리지 않음
+  // 회원 화면에서 진행 처리하면 1회 차감되고 다시 보인다
+  const l = S.lessons.find(x => x.id === 'past'), left = L.leftRaw(S, S.members[0]);
+  L.applyStatus(S, l, 'ok', undefined, { now: 1 });
+  assert.equal(L.leftRaw(S, S.members[0]), left - 1); assert.equal(L.isStale(S, l), false); assert.equal(S.hist.length, 1);
+  // 종료를 풀면 남은 예정 레슨이 다시 보인다
+  S.members[0].rest = ''; assert.deepEqual(L.staleOf(S, 'e'), []);
+});

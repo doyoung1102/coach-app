@@ -63,6 +63,7 @@ const todayNow = () => ymd(new Date());          // 잠금 판단은 누르는 �
 const mem = id => S.members.find(m => m.id === id);
 const grp = id => S.groups.find(g => g.id === id);
 const planOf = k => S.products.find(p => p.k === k);
+const shown = l => !L.isStale(S, l);              // 종료한 회원의 예정 레슨은 목록에서 숨김
 // 계산은 logic.js에 있어요 (테스트: tests/logic.test.mjs)
 const usedOf = m => L.usedOf(S, m);
 const seqNum = (m, l) => L.seqNum(S, m, l);
@@ -157,7 +158,7 @@ $('askFix').onclick = () => askDone?.('fix');
 
 // ---------- 화면 ----------
 function tiles() {
-  const today = S.lessons.filter(l => l.date === TODAY && l.status !== 'cancel');
+  const today = S.lessons.filter(l => l.date === TODAY && l.status !== 'cancel' && shown(l));
   const rn = S.members.filter(needRenew).length + S.groups.reduce((a, g) => a + gPeople(g).filter(p => pLeft(g, p) <= 1).length, 0);
   const mk = pendingMakeups().length + S.groups.reduce((a, g) => a + gPeople(g).filter(p => pPending(g, p) > 0).length, 0);
   const due = S.members.filter(m => active(m) && m.due).length;
@@ -201,7 +202,7 @@ function welcomeHtml() {
   <p class="meta" style="margin-top:14px">처음부터 직접 입력하려면 아래를 누르세요.</p><button class="btn" data-act="startEmpty">빈 상태로 시작</button></div>${accountHtml()}`;
 }
 function todayHtml() {
-  const ls = S.lessons.filter(l => l.date === curDate).sort((a, b) => a.time.localeCompare(b.time));
+  const ls = S.lessons.filter(l => l.date === curDate && shown(l)).sort((a, b) => a.time.localeCompare(b.time));
   const plan = ls.filter(l => l.status === 'plan');
   const lbl = curDate === TODAY ? '오늘' : `${md(curDate)} (${DAYS[wdOf(curDate)]})`;
   const done = ls.filter(l => l.status !== 'plan').length, nx = plan[0];
@@ -222,7 +223,7 @@ function weekList() {
   const days = [...Array(7)].map((_, i) => { const d = new Date(b); d.setDate(b.getDate() + i); return ymd(d); });
   let h = `<div class="dn"><button class="btn" data-week="-1" aria-label="이전 주">‹</button><b>${md(days[0])} – ${md(days[6])}</b><button class="btn" data-week="1" aria-label="다음 주">›</button></div>`;
   for (const d of days) {
-    const ls = S.lessons.filter(l => l.date === d).sort((a, b) => a.time.localeCompare(b.time));
+    const ls = S.lessons.filter(l => l.date === d && shown(l)).sort((a, b) => a.time.localeCompare(b.time));
     if (!ls.length) continue;
     h += `<h2>${md(d)} ${DAYS[wdOf(d)]} ${d === TODAY ? '<span class="b ball">오늘</span>' : ''}<small>${ls.length}건</small></h2>${listHtml(ls, lessonRow, '')}`;
   }
@@ -338,7 +339,9 @@ function openMember(id) {
   const sl = m ? S.slots.filter(s => s.mid === m.id) : [];
   const pays = m ? S.payments.filter(p => p.mid === m.id).sort((a, b) => b.date.localeCompare(a.date)) : [];
   const lr = m ? leftRaw(m) : 0, pre = m ? L.openPrepays(S, m)[0] : null;
+  const stale = m ? L.staleOf(S, m.id) : [];
   const h = `${m ? `<div class="calc">남은 레슨<b${lr < 0 ? ' class="over"' : ''}>${lr} / ${esc(m.total)}회</b><span class="meta">${esc(planOf(m.plan)?.n || '상품 미지정')} · ${m.since ? md(m.since) + '부터 집계' : ''}${m.carry ? ` · 초과 ${+m.carry}회 정산 포함` : ''}${lr < 0 ? ` · <span class="over">${-lr}회 초과 진행</span>` : ''}</span></div>` : ''}
+  ${stale.length ? `<h2>처리 안 한 레슨 <small>${stale.length}건</small></h2><p class="meta">종료한 회원이라 오늘·주간 화면에는 안 보여요. 실제로 한 레슨이면 눌러서 처리하고, 아니면 그대로 두거나 지우세요.</p><div class="chips">${stale.map(l => `<button data-lesson="${esc(l.id)}">${md(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}</button>`).join('')}</div>` : ''}
   <label for="fName">이름</label><input id="fName" value="${esc(m?.name || '')}">
   <div class="g2"><div><label for="fType">형태</label><select id="fType">${['1:1', '2:1'].map(t => `<option ${m?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
   <div><label for="fRest">상태</label><select id="fRest">${['', '보류 · 부상', '보류 · 여행', '보류 · 기타', '종료'].map(r => `<option value="${r}" ${(m?.rest || '') === r ? 'selected' : ''}>${r || '활동 중'}</option>`).join('')}</select></div></div>
@@ -395,7 +398,7 @@ function msgText(kind, m, l) {
   }[kind];
 }
 function memberCard(m) {
-  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan' && shown(l)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const notes = (m.notes || []).slice(-3).reverse();
   return [`🎾 ${m.name}님 레슨 현황 (${S.coach || ''})`, `· 남은 레슨: ${leftOf(m)}/${m.total}회`, next[0] ? `· 다음 레슨: ${md(next[0].date)}(${DAYS[wdOf(next[0].date)]}) ${next[0].time}` : '', ...notes.map(n => `· ${md(n.d)} ${n.t}${n.v ? ' ' + n.v : ''}`), '휴강·보강은 편하게 답장 주세요!'].filter(Boolean).join('\n');
 }
@@ -450,14 +453,14 @@ document.addEventListener('click', async e => {
   const lid = d.id && S.lessons.find(x => x.id === d.id);
   switch (a) {
     case 'startEmpty': S = { ...blank(), products: defaultProducts(), venue: { name: '내 테니스장', lesson: '' } }; save(); return render();
-    case 'allOk': return markMany(S.lessons.filter(l => l.date === curDate && l.status === 'plan'), 'ok', undefined, 'all');
+    case 'allOk': return markMany(S.lessons.filter(l => l.date === curDate && l.status === 'plan' && shown(l)), 'ok', undefined, 'all');
     case 'unlockL': {                               // 두 번 눌러야 잠금이 풀린다 (레슨 삭제와 같은 방식)
       if (!d.sure) { b.dataset.sure = Date.now(); b.textContent = '한 번 더 누르면 고칠 수 있어요'; return; }
       if (Date.now() - +d.sure < 600) return;      // 빠른 두 번 누름(더블탭) 한 번으로는 풀리지 않게
       return openLesson(d.id, true);
     }
     case 'rainMenu': {
-      const ls = S.lessons.filter(l => l.date === curDate && l.status === 'plan').sort((x, y) => x.time.localeCompare(y.time));
+      const ls = S.lessons.filter(l => l.date === curDate && l.status === 'plan' && shown(l)).sort((x, y) => x.time.localeCompare(y.time));
       return openSheet('날씨·코치 휴강', `<label>휴강할 레슨</label><div class="chips">${ls.map(l => `<button data-pick="${esc(l.id)}" class="on">${esc(l.time)} ${esc(labelOf(l))}</button>`).join('')}</div>
       <label>사유</label><div class="chips">${REASONS_OFF.map(r => `<button data-act="rainDo" data-why="${r}">${r}로 휴강</button>`).join('')}</div>`);
     }
@@ -518,7 +521,8 @@ document.addEventListener('click', async e => {
       if ($('fTotal')) L.setTotal(S, m, $('fTotal').value);
       if ($('fBase')) L.setUsed(S, m, $('fBase').value);
       if (isEnd(m)) L.removeLessons(S, l => l.mid === m.id && l.status === 'plan' && l.date > TODAY, 'end');
-      save(); render(); openMember(m.id); return toast('저장했어요');
+      const st = L.staleOf(S, m.id).length;
+      save(); render(); openMember(m.id); return toast(st ? `저장했어요 · 처리 안 한 레슨 ${st}건은 이 화면에만 보여요` : '저장했어요');
     }
     case 'addSlot': { const s = { id: uid('s'), mid: d.id, day: +$('slDay').value, time: $('slTime').value, dur: 30 }; if (!s.time) return; S.slots.push(s); slotAdded(s); save(); render(); openMember(d.id); return toast(`${DAYS[s.day]} ${s.time} 고정 추가 · 레슨 자동 생성`); }
     case 'delSlot': { const s = S.slots.find(x => x.id === d.id); if (!d.sure) { b.dataset.sure = 1; b.textContent = '삭제?'; return; } S.slots = S.slots.filter(x => x !== s); slotRemoved(s); save(); render(); openMember(s.mid); return toast('고정 시간을 지웠어요'); }
@@ -669,7 +673,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v13';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v14';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1634,7 +1638,7 @@ function cellOf(l) {
 function gridHtml() {
   const b = new Date(); const d0 = new Date(b.getFullYear(), b.getMonth() + gridOff, 1);
   const ym = ymd(d0).slice(0, 7), N = new Date(d0.getFullYear(), d0.getMonth() + 1, 0).getDate();
-  const ls = S.lessons.filter(l => l.date.startsWith(ym));
+  const ls = S.lessons.filter(l => l.date.startsWith(ym) && shown(l));
   const keys = [...new Set(ls.map(l => l.mid ? 'm:' + l.mid : 'g:' + l.gid))];
   const rows = keys.map(k => { const [t, id] = k.split(':'); const g = t === 'g' && grp(id); return { t, id, name: t === 'm' ? (mem(id)?.name || '?') : g ? `${g.name} ${DAYS[g.day]}` : '그룹' }; }).sort((a, c) => a.name.localeCompare(c.name, 'ko'));
   const days = [...Array(N)].map((_, i) => ym + '-' + String(i + 1).padStart(2, '0'));
@@ -1667,7 +1671,7 @@ function attHtml(m) {
 }
 function openMemberView(id) {
   const m = mem(id); if (!m) return;
-  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 4);
+  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan' && shown(l)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 4);
   const left = leftOf(m), tot = +m.total || 0, used = Math.max(0, tot - left);
   const [qt, qa] = quoteList()[Math.floor(Math.random() * quoteList().length)];
   openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님이 보게 될 화면이에요. 캡처해서 보내드려도 좋아요.</p>
