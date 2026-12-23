@@ -13,6 +13,8 @@ export const urlOf = (n, today) => n?.c && n.c.x > today && /^https:\/\//.test(n
 export function range(start, dur) { const a = Math.min(Math.max(0, +start || 0), Math.max(0, dur - MAX_SEC)); return [a, Math.min(dur, a + MAX_SEC)]; }
 export function fit(w, h) { const k = Math.min(1, MAX_SIDE / Math.max(w, h)), e = x => Math.max(2, Math.round(x * k / 2) * 2); return [e(w), e(h)]; }
 export const oldFiles = (list, now) => list.filter(f => f.id && Date.parse(f.created_at) < now - KEEP_DAYS * 864e5).map(f => f.name);
+// 안드로이드 앱 안 브라우저(카카오톡 등)는 재생 전 영상에 회색 재생 그림을 늘려 보여 준다 → 빈 그림으로 바꿔 둔다
+export const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const err = code => Object.assign(new Error(code), { code });
 
 // ---------- 영상 줄이기 (이 기기 안에서) ----------
@@ -44,7 +46,7 @@ export async function render(file, start, onProgress = () => { }) {
     rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: BPS });
     rec.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
     const stopped = new Promise((ok, no) => { rec.onstop = ok; rec.onerror = () => no(err('READ')); });
-    await v.play(); rec.start();
+    await v.play().catch(() => { throw err('PLAY'); }); rec.start();
     const wall = Date.now();
     await new Promise((ok, no) => {
       const step = () => {

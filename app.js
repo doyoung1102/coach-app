@@ -792,7 +792,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v19';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v20';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1988,7 +1988,7 @@ function clipBox(m) {
   if (!clip) return head + `<div class="g2"><button class="btn" data-clip-pick="clipCam">지금 찍기</button><button class="btn" data-clip-pick="clipAlb">앨범에서 고르기</button></div>
   <input type="file" id="clipCam" accept="video/*" capture="environment" hidden><input type="file" id="clipAlb" accept="video/*" hidden><p class="meta" style="margin-bottom:0">${CLIP.KEEP_DAYS}일 동안 볼 수 있고 그 뒤에는 지워져요.</p>`;
   const long = clip.dur > CLIP.MAX_SEC + .05, [a, z] = CLIP.range(clip.start, clip.dur);
-  return head + `<video class="clip" id="clipV" src="${clip.url}#t=${a}" muted playsinline preload="auto"></video>
+  return head + `<video class="clip" id="clipV" src="${clip.url}#t=${a}" poster="${CLIP.BLANK}" muted playsinline preload="auto"></video>
   ${long ? `<label for="clipS">보낼 10초 고르기 <small id="clipR">${clipMin(a)} ~ ${clipMin(z)}</small></label><input type="range" id="clipS" min="0" max="${Math.max(0, clip.dur - CLIP.MAX_SEC).toFixed(1)}" step="0.1" value="${a}">` : `<p class="meta">길이 ${Math.max(1, Math.round(clip.dur))}초</p>`}
   <div class="g2" style="margin-top:8px"><button class="btn" data-act="clipPlay">${long ? '고른 10초 보기' : '영상 보기'}</button><button class="btn line" data-act="clipClear">영상 빼기</button></div>`;
 }
@@ -2003,14 +2003,20 @@ async function clipPick(input) {
   const url = URL.createObjectURL(f), v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
   const dur = await new Promise(r => { const t = setTimeout(() => r(0), 15000); v.onloadedmetadata = () => { clearTimeout(t); r(v.duration); }; v.onerror = () => { clearTimeout(t); r(0); }; v.src = url; });
   if (!dur || !isFinite(dur) || !EP.ok(ep)) { URL.revokeObjectURL(url); return EP.ok(ep) && toast('이 영상은 열 수 없어요. 다른 영상을 골라 주세요'); }
-  clipReset(); clip = { mid, file: f, url, start: 0, dur }; clipFill();
+  clipReset(); clip = { mid, file: f, url, start: 0, dur }; clipFill(); clipFirst();
+}
+// 고르자마자 첫 장면이 보이게: 소리 없이 잠깐 재생했다 멈추고, 재생이 막히면 살짝 옮겨 장면을 그리게 한다
+function clipFirst() {
+  const v = $('clipV'); if (!v || !clip) return;
+  const show = () => { if (!clip || v.ontimeupdate) return; v.pause(); v.currentTime = Math.max(.01, CLIP.range(clip.start, clip.dur)[0]); };
+  v.play().then(show, show);
 }
 function clipPlay() {
   const v = $('clipV'); if (!v || !clip) return; const [a, z] = CLIP.range(clip.start, clip.dur);
   v.ontimeupdate = () => { if (v.currentTime >= z) { v.pause(); v.ontimeupdate = null; } };
   v.currentTime = a; v.play().catch(() => { });
 }
-const CLIP_ERR = { BROWSER: '이 브라우저에서는 영상을 줄일 수 없어요', READ: '영상을 읽지 못했어요. 다른 영상으로 해 주세요', HIDDEN: '화면이 꺼지거나 다른 앱으로 넘어가 멈췄어요. 화면을 켜 둔 채 다시 저장해 주세요', BIG: '영상이 너무 커요. 더 짧은 영상으로 해 주세요', NO_SQL: '영상 저장소가 아직 준비 전이에요. supabase-clip.sql을 한 번 실행해 주세요', NET: '영상을 올리지 못했어요. 인터넷 연결을 확인하고 다시 저장해 주세요' };
+const CLIP_ERR = { BROWSER: '이 브라우저에서는 영상을 줄일 수 없어요', READ: '영상을 읽지 못했어요. 다른 영상으로 해 주세요', HIDDEN: '화면이 꺼지거나 다른 앱으로 넘어가 멈췄어요. 화면을 켜 둔 채 다시 저장해 주세요', BIG: '영상이 너무 커요. 더 짧은 영상으로 해 주세요', PLAY: '이 화면에서는 영상을 처리할 수 없어요. 크롬이나 삼성 인터넷에서 매치업을 열어 다시 해 주세요', NO_SQL: '영상 저장소가 아직 준비 전이에요. supabase-clip.sql을 한 번 실행해 주세요', NET: '영상을 올리지 못했어요. 인터넷 연결을 확인하고 다시 저장해 주세요' };
 async function clipSave(mid, t, v) {
   if (clipBusy || !clip) return;
   const ep = EP.take(), who = user?.id, day = TODAY, c0 = clip, btn = $('nSave'); clipBusy = true; if (btn) btn.disabled = true; clipFill();
@@ -2036,7 +2042,7 @@ function clipOf(n, m) {
 }
 function clipShow(b) {
   const box = b.parentElement, v = document.createElement('video');
-  Object.assign(v, { className: 'clip', src: b.dataset.u, controls: true, muted: true, loop: true, playsInline: true });
+  Object.assign(v, { className: 'clip', src: b.dataset.u, poster: CLIP.BLANK, controls: true, muted: true, loop: true, playsInline: true });
   const s = document.createElement('button'); s.className = 'btn w'; s.type = 'button'; s.textContent = '느리게 보기';
   s.onclick = () => { const slow = v.playbackRate === 1; v.playbackRate = slow ? .4 : 1; s.textContent = slow ? '원래 속도로' : '느리게 보기'; v.play().catch(() => { }); };
   v.onerror = () => { box.innerHTML = '<p class="meta">영상을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.</p>'; };
