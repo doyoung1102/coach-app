@@ -787,7 +787,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v17';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v18';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;

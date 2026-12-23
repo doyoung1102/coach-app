@@ -72,11 +72,11 @@ function reqCard(r) {
 const say = () => msg ? `<div class="card" role="status"><b>${esc(msg)}</b></div>` : '';
 function drawForm() {
   const { l, kind } = form, mn = plus(today(), 1), mx = plus(today(), 90);
-  const want = (i, name) => `<div class="g2"><div><label for="d${i}">${name} 날짜</label><input id="d${i}" type="date" min="${mn}" max="${mx}"></div><div><label for="t${i}">시간</label><input id="t${i}" type="time" step="1800"></div></div>`;
+  const want = (i, name) => `<div class="g2"><div><label for="d${i}">${name}</label><input id="d${i}" type="date" min="${mn}" max="${mx}"></div><div><label for="t${i}">시간</label><input id="t${i}" type="time" step="1800"></div></div>`;
   app.className = 'in'; nav.hidden = false;
   app.innerHTML = `<h1>레슨 변경 신청</h1><p class="place">${long(l.d)} ${esc(l.t)} 레슨</p>
-    <form data-form="req"><div class="g2 eq"><button type="button" class="btn pick" data-kind="move" aria-pressed="${kind === 'move'}">시간 변경</button><button type="button" class="btn pick" data-kind="off" aria-pressed="${kind === 'off'}">이날 못 가요</button></div>
-    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '희망')}${want(2, '다른 희망(선택)')}</div>
+    <form data-form="req" novalidate><div class="g2 eq"><button type="button" class="btn pick" data-kind="move" aria-pressed="${kind === 'move'}">시간 변경</button><button type="button" class="btn pick" data-kind="off" aria-pressed="${kind === 'off'}">이날 못 가요</button></div>
+    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '바꾸고 싶은 날짜')}${want(2, '다른 희망 날짜(선택)')}</div>
     <label for="memo">남길 말 (선택)</label><input id="memo" maxlength="100" placeholder="예: 저녁 시간이면 다 괜찮아요">
     <p class="note">코치님이 확인하셔야 확정돼요. 그 전까지는 원래 일정 그대로예요.</p>${errBox}
     <button class="btn pri w">신청하기</button><button type="button" class="txt" data-act="formClose">그만두기</button></form>`;
@@ -86,12 +86,29 @@ async function loadReqs() {                        // 서버 준비 전이거나
   try { const r = await rpc('mv_requests', { p_key: key }); if (n === seq) reqs = Array.isArray(r) ? r : null; } catch (e) { if (n === seq && !reqs) reqs = null; }
 }
 const RERR = { late: '오늘 레슨은 여기서 바꿀 수 없어요. 코치님께 직접 연락해 주세요.', gone: '그사이 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.', dup: '이미 신청한 레슨이에요. 코치님 확인을 기다려 주세요.', many: '오늘은 더 신청할 수 없어요. 코치님께 직접 연락해 주세요.', want: '희망 날짜와 시간을 확인해 주세요. 내일부터 90일 안에서 지금과 다른 시간이어야 해요.' };
+// 희망 칸에서 틀린 곳과 이유 { id, say }. 서버(mv_request)도 같은 조건으로 막지만 이유를 나눠 알려 주지 않는다
+function wantErr(l) {
+  const el = id => document.getElementById(id), mn = plus(today(), 1), mx = plus(today(), 90), got = [];
+  for (const [i, name] of [[1, '첫 번째 희망'], [2, '다른 희망']]) {
+    const d = el('d' + i), t = el('t' + i), dv = d.value, tv = t.value.slice(0, 5), half = d.validity.badInput || t.validity.badInput;   // half: 숫자를 덜 넣은 칸 (값은 비어 보인다)
+    if (i === 2 && !dv && !tv && !half) break;
+    if (!dv || !tv) return { id: (dv ? 't' : 'd') + i, say: i === 1 ? '바꾸고 싶은 날짜와 시간을 둘 다 넣어 주세요.' : '다른 희망은 날짜와 시간을 둘 다 넣거나 둘 다 비워 주세요.' };
+    if (dv < mn) return { id: 'd' + i, say: `${name} 날짜는 내일부터 고를 수 있어요.` };
+    if (dv > mx) return { id: 'd' + i, say: `${name} 날짜는 ${long(mx)}까지 고를 수 있어요.` };
+    if (t.validity.stepMismatch) return { id: 't' + i, say: `${name} 시간은 30분 단위로 골라 주세요. 예: 10:00, 10:30` };
+    if (dv === l.d && tv === l.t) return { id: 't' + i, say: `${name}이 지금 레슨과 같은 시간이에요. 다른 시간으로 바꿔 주세요.` };
+    if (got.includes(dv + tv)) return { id: 't' + i, say: '두 희망이 같은 시간이에요. 하나를 바꾸거나 다른 희망을 비워 주세요.' };
+    got.push(dv + tv);
+  }
+  return null;
+}
 async function sendReq(f) {
   const v = id => document.getElementById(id).value, err = document.getElementById('err'), btn = f.querySelector('.pri'), n = seq, wants = [];
   err.textContent = '';
   if (form.kind === 'move') {
-    if (!v('d1') || !v('t1')) return void (err.textContent = '희망 날짜와 시간을 넣어 주세요.');
-    if (!v('d2') !== !v('t2')) return void (err.textContent = '다른 희망은 날짜와 시간을 둘 다 넣어 주세요.');
+    f.querySelectorAll('#wants input').forEach(x => x.removeAttribute('aria-invalid'));
+    const bad = wantErr(form.l);
+    if (bad) { const x = document.getElementById(bad.id); x.setAttribute('aria-invalid', 'true'); x.focus({ preventScroll: true }); err.textContent = bad.say; return; }
     wants.push({ d: v('d1'), t: v('t1').slice(0, 5) }); if (v('d2')) wants.push({ d: v('d2'), t: v('t2').slice(0, 5) });
   }
   btn.disabled = true;
