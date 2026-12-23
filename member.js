@@ -57,7 +57,15 @@ function pinAsk() {
 }
 
 const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
-const noteCard = n => `<div class="card"><div class="k"><span>레슨 노트</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 보기</a>` : ''}</div>`;
+const noteCard = n => `<div class="card"><div class="k"><span>레슨 노트</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}</div>`;
+function clipShow(b) {
+  const box = b.parentElement, v = document.createElement('video'), s = document.createElement('button');
+  Object.assign(v, { className: 'clip', src: b.dataset.u, controls: true, muted: true, loop: true, playsInline: true });
+  s.className = 'btn w'; s.textContent = '느리게 보기';
+  s.onclick = () => { const slow = v.playbackRate === 1; v.playbackRate = slow ? .4 : 1; s.textContent = slow ? '원래 속도로' : '느리게 보기'; v.play().catch(() => { }); };
+  v.onerror = () => { box.innerHTML = '<p>영상을 불러오지 못했어요. 이미 지워졌을 수 있어요.</p>'; };
+  box.replaceChildren(v, s); v.play().catch(() => { });
+}
 const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}</span>`);
 // ---------- 레슨 변경 신청 ----------
 const canReq = l => !!(reqs && view.req && l.id);
@@ -194,6 +202,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tab && view) { form = null; tab = b.dataset.tab; draw(); scrollTo(0, 0); }
   else if (b.dataset.act === 'retry') boot();
+  else if (b.dataset.act === 'clip') clipShow(b);
   else if (b.dataset.act === 'req') { const l = (view?.next || []).find(x => x.id === b.dataset.id); if (l) { form = { l, kind: 'move' }; draw(); scrollTo(0, 0); } }
   else if (b.dataset.act === 'formClose') { form = null; draw(); }
   else if (b.dataset.kind && form) { form.kind = b.dataset.kind; for (const x of app.querySelectorAll('[data-kind]')) x.setAttribute('aria-pressed', x === b); document.getElementById('wants').hidden = form.kind !== 'move'; }

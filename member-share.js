@@ -3,6 +3,7 @@
 // 이름·링크 값을 console에 찍지 않는다.
 
 import { leftOf, inCur, isEnd, numOf } from './logic.js';
+import { urlOf } from './clip.js';
 
 const at = l => l.date + l.time;
 const asc = (a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0;
@@ -22,7 +23,7 @@ export function buildView(S, m, { notesFrom, today, req }) {
     past: mine.filter(l => l.status !== 'plan' && inCur(m, l)).sort(asc).reverse().slice(0, 60)
       .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup' })),
     notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).slice(-30).reverse()
-      .map(n => ({ d: n.d, t: String(n.t || ''), v: /^https:\/\//.test(n.v || '') ? n.v : '' })),
+      .map(n => ({ d: n.d, t: String(n.t || ''), v: /^https:\/\//.test(n.v || '') ? n.v : '', ...(urlOf(n, today) ? { c: urlOf(n, today), cx: n.c.x } : {}) })),
   };
 }
 
