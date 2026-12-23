@@ -9,15 +9,16 @@ const asc = (a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0;
 
 // 회원 한 명의 화면 내용. 종료한 회원은 null (서버에서 볼 수 없게 됨)
 // notesFrom: 이날부터 쓴 노트만, today: 'YYYY-MM-DD'
-export function buildView(S, m, { notesFrom, today }) {
+// req: 변경 신청을 받는지 (서버 준비가 됐고 코치 앱에 승인 화면이 있을 때만 true → 회원 화면에 신청 버튼이 보임)
+export function buildView(S, m, { notesFrom, today, req }) {
   if (!m || isEnd(m)) return null;
   const mine = S.lessons.filter(l => l.mid === m.id);
   const total = +m.total || 0, left = leftOf(S, m);
   return {
-    v: 1, name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
+    v: 1, ...(req ? { req: true } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
     total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12)
-      .map(l => ({ d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup' })),
+      .map(l => ({ ...(req ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup' })),
     past: mine.filter(l => l.status !== 'plan' && inCur(m, l)).sort(asc).reverse().slice(0, 60)
       .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup' })),
     notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).slice(-30).reverse()
@@ -26,9 +27,9 @@ export function buildView(S, m, { notesFrom, today }) {
 }
 
 // 링크를 만든 회원들 것만 (links: listLinks 결과). 삭제한 회원은 빼면 서버가 줄을 지운다
-export const buildItems = (S, links, today) => links.flatMap(k => {
+export const buildItems = (S, links, today, req) => links.flatMap(k => {
   const m = S.members.find(x => x.id === k.mid);
-  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today }) }] : [];
+  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today, req }) }] : [];
 });
 
 // ---------- 서버 호출 (sb: 로그인한 supabase 클라이언트) ----------
@@ -47,8 +48,21 @@ export const inviteText = (S, m, url) => `${m.name}님, 남은 레슨과 다음 
 
 // 저장(save_coach_state)이 성공한 직후에만 부른다. snap: 방금 저장한 내용, version: 그때 받은 버전
 // 돌려주는 값: 바뀐 회원 수, -1(그사이 버전이 바뀜 → 다음 저장 때 다시)
-export async function pushViews(sb, snap, version, today) {
+export async function pushViews(sb, snap, version, today, req) {
   const links = await listLinks(sb);
   if (!links.length) return 0;
-  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today) });
+  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req) });
 }
+
+// ---------- 레슨 변경 신청 (supabase-member-request.sql) ----------
+// [{ id, mid, kind: 'move'|'off', lid, d, t, wants: [{d,t}], memo, st: 'wait'|'ok'|'no'|'cancel', pick, reply, at, doneAt }]
+export const listRequests = sb => rpc(sb, 'mv_req_list');
+// 신청한 레슨이 지금도 그대로인가: 'ready' | 'changed'(그사이 옮김) | 'done'(이미 처리함) | 'gone'(지움)
+export function requestState(S, r) {
+  const l = S.lessons.find(x => x.id === r.lid && x.mid === r.mid);
+  if (!l) return 'gone';
+  if (l.status && l.status !== 'plan') return 'done';
+  return l.date === r.d && l.time === r.t ? 'ready' : 'changed';
+}
+// 서버에 승인·거절을 먼저 적고, true일 때만 코치 앱이 레슨을 바꾼다 (취소됐거나 다른 기기가 먼저 처리했으면 false)
+export const finishRequest = (sb, id, ok, { pick = null, reply = '' } = {}) => rpc(sb, 'mv_req_done', { p_id: id, p_ok: ok, p_pick: pick, p_reply: reply });

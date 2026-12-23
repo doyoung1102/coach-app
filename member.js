@@ -1,4 +1,5 @@
-// 매치업 — 회원 화면 (보기 전용, docs/spec/member-view.md)
+// 매치업 — 회원 화면 (보기 + 레슨 변경 신청, docs/spec/member-view.md)
+// 회원은 신청만 남긴다. 일정과 남은 횟수는 코치 앱에서 승인해야 바뀐다.
 // 코치 앱의 코드·데이터를 불러오지 않는다(R8). 이름·링크 값·비밀번호를 console에 찍지 않는다(R10).
 // 주소의 # 뒤가 링크 값. 홈 화면에 추가해도 남도록 주소에서 지우지 않는다. 비밀번호는 저장하지 않고 서버가 준 열쇠만 기기에 둔다.
 
@@ -16,6 +17,7 @@ const store = {
   last() { try { return localStorage.getItem(LAST) || ''; } catch (e) { return ''; } },
 };
 let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
+let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
 
 async function rpc(fn, args) {
   const r = await fetch(`${CFG.SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: CFG.SUPABASE_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(args), referrerPolicy: 'no-referrer', cache: 'no-store' });
@@ -28,6 +30,8 @@ const kst = t => new Date(+t + 9 * 3600e3).toISOString();         // 'YYYY-MM-DD
 const wd = d => DAYS[new Date(d + 'T00:00:00Z').getUTCDay()];
 const long = d => `${+d.slice(5, 7)}월 ${+d.slice(8, 10)}일 ${wd(d)}요일`;
 const short = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)} (${wd(d)})`;
+const today = () => kst(Date.now()).slice(0, 10);
+const plus = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const ended = l => Date.parse(`${l.d}T${l.t}:00+09:00`) + (l.dur || 30) * 60e3 <= Date.now();
 
 // ---------- 화면 ----------
@@ -55,36 +59,84 @@ function pinAsk() {
 const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
 const noteCard = n => `<div class="card"><div class="k"><span>레슨 노트</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 보기</a>` : ''}</div>`;
 const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}</span>`);
+// ---------- 레슨 변경 신청 ----------
+const canReq = l => !!(reqs && view.req && l.id);
+const waitOf = l => (reqs || []).find(r => r.st === 'wait' && r.lid === l.id);
+const reqBtn = (l, w) => !canReq(l) ? '' : waitOf(l) ? '<span class="st wait">신청 확인 중</span>' : l.d <= today() ? (w ? '<p class="note" style="margin:8px 0 0">오늘 레슨 변경은 코치님께 직접 연락해 주세요.</p>' : '') : `<button class="btn ${w ? 'w' : 'sm'}" data-act="req" data-id="${esc(l.id)}">변경 신청</button>`;
+const RST = { wait: '코치님 확인 중', ok: '승인됐어요', no: '어렵다고 하셨어요', cancel: '취소했어요' };
+const at2 = x => `${short(x.d)} ${esc(x.t)}`;
+function reqCard(r) {
+  const what = r.kind === 'off' ? '이날 못 가요' : r.st === 'ok' && r.pick ? `→ ${at2(r.pick)}` : `희망: ${(r.wants || []).map(at2).join(' 또는 ')}`;
+  return `<div class="card"><div class="k"><span>${at2(r)} 레슨</span><span class="st ${Object.hasOwn(RST, r.st) ? r.st : ''}">${RST[r.st] || ''}</span></div><p>${what}</p>${r.memo ? `<p class="k">남긴 말: ${esc(r.memo)}</p>` : ''}${r.reply ? `<p>코치님: ${esc(r.reply)}</p>` : ''}${r.st === 'wait' ? `<button class="btn w" data-act="reqCancel" data-id="${esc(r.id)}">신청 취소</button>` : ''}</div>`;
+}
+const say = () => msg ? `<div class="card" role="status"><b>${esc(msg)}</b></div>` : '';
+function drawForm() {
+  const { l, kind } = form, mn = plus(today(), 1), mx = plus(today(), 90);
+  const want = (i, name) => `<div class="g2"><div><label for="d${i}">${name} 날짜</label><input id="d${i}" type="date" min="${mn}" max="${mx}"></div><div><label for="t${i}">시간</label><input id="t${i}" type="time" step="1800"></div></div>`;
+  app.className = 'in'; nav.hidden = false;
+  app.innerHTML = `<h1>레슨 변경 신청</h1><p class="place">${long(l.d)} ${esc(l.t)} 레슨</p>
+    <form data-form="req"><div class="g2 eq"><button type="button" class="btn pick" data-kind="move" aria-pressed="${kind === 'move'}">시간 변경</button><button type="button" class="btn pick" data-kind="off" aria-pressed="${kind === 'off'}">이날 못 가요</button></div>
+    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '희망')}${want(2, '다른 희망(선택)')}</div>
+    <label for="memo">남길 말 (선택)</label><input id="memo" maxlength="100" placeholder="예: 저녁 시간이면 다 괜찮아요">
+    <p class="note">코치님이 확인하셔야 확정돼요. 그 전까지는 원래 일정 그대로예요.</p>${errBox}
+    <button class="btn pri w">신청하기</button><button type="button" class="txt" data-act="formClose">그만두기</button></form>`;
+}
+async function loadReqs() {                        // 서버 준비 전이거나 실패하면 신청 기능 없이 보기만
+  const n = seq, key = store.get(token); if (!key || !view?.req) { reqs = null; return; }
+  try { const r = await rpc('mv_requests', { p_key: key }); if (n === seq) reqs = Array.isArray(r) ? r : null; } catch (e) { if (n === seq && !reqs) reqs = null; }
+}
+const RERR = { late: '오늘 레슨은 여기서 바꿀 수 없어요. 코치님께 직접 연락해 주세요.', gone: '그사이 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.', dup: '이미 신청한 레슨이에요. 코치님 확인을 기다려 주세요.', many: '오늘은 더 신청할 수 없어요. 코치님께 직접 연락해 주세요.', want: '희망 날짜와 시간을 확인해 주세요. 내일부터 90일 안에서 지금과 다른 시간이어야 해요.' };
+async function sendReq(f) {
+  const v = id => document.getElementById(id).value, err = document.getElementById('err'), btn = f.querySelector('.pri'), n = seq, wants = [];
+  err.textContent = '';
+  if (form.kind === 'move') {
+    if (!v('d1') || !v('t1')) return void (err.textContent = '희망 날짜와 시간을 넣어 주세요.');
+    if (!v('d2') !== !v('t2')) return void (err.textContent = '다른 희망은 날짜와 시간을 둘 다 넣어 주세요.');
+    wants.push({ d: v('d1'), t: v('t1').slice(0, 5) }); if (v('d2')) wants.push({ d: v('d2'), t: v('t2').slice(0, 5) });
+  }
+  btn.disabled = true;
+  try {
+    const r = await rpc('mv_request', { p_key: store.get(token), p_kind: form.kind, p_lid: form.l.id, p_wants: wants, p_memo: v('memo') }); if (n !== seq) return;
+    if (r.st === 'bad') return boot();
+    if (r.st !== 'ok') err.textContent = RERR[r.st] || '신청하지 못했어요. 다시 시도해 주세요.';
+    else { form = null; msg = '신청했어요. 코치님이 확인하시면 여기에 표시돼요.'; tab = 'home'; await loadReqs(); if (n === seq) { draw(); scrollTo(0, 0); } return; }
+  } catch (x) { if (n === seq) err.textContent = '연결하지 못했어요. 다시 시도해 주세요.'; }
+  btn.disabled = false;
+}
+
 function draw() {
+  if (form) return drawForm();
   const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = V.notes || [];
   const total = +V.total || 0, left = +V.left || 0, a = viewAt ? kst(Date.parse(viewAt)) : '';
+  const rq = (view.req && reqs || []).filter(r => r.st === 'wait' || (r.st !== 'cancel' && r.d >= plus(today(), -7))).slice(0, 5);
   const dots = total > 0 && total <= 40 ? `<div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</div>` : '';
   const foot = `<p class="foot">${a ? `${+a.slice(5, 7)}월 ${+a.slice(8, 10)}일 ${a.slice(11, 16)} 기준` : ''}</p>`;
   const H = {
-    home: () => `<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
+    home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
-      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}` : '예정된 레슨이 없어요'}</div></div>
+      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
+      ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0]) : ''}
       ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}${foot}
       <button class="txt" data-act="out">이 기기에서 나가기</button>`,
-    log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l)).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
+    log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l, reqBtn(l))).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
       <h2>이번 등록분</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : '<div class="empty">아직 지난 레슨이 없어요</div>'}${foot}`,
     note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${notes.map(noteCard).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
   };
   app.className = 'in'; nav.hidden = false;
-  app.innerHTML = H[tab]();
+  app.innerHTML = H[tab](); msg = '';
   for (const b of nav.querySelectorAll('button')) b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
 }
 
 // ---------- 흐름 ----------
-function show(r) {
+async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { view = r.data; viewAt = r.at; draw(); return; }
+  if (r.st === 'ok') { view = r.data; viewAt = r.at; const n = seq; if (!view.req) reqs = null; else await loadReqs(); if (n === seq && view && !form) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
-  token = location.hash.slice(1) || store.last(); view = null; tab = 'home';
+  token = location.hash.slice(1) || store.last(); view = null; reqs = null; form = null; msg = ''; tab = 'home';
   if (!token) return G.none();
   try {
     const key = store.get(token);
@@ -98,12 +150,14 @@ async function boot() {
   } catch (e) { if (n === seq) G.net(); }
 }
 async function refresh() {                         // 다시 화면으로 돌아왔을 때 새 내용으로. 실패하면 보던 화면 그대로(기준 시각이 보임)
+  if (form) return;                                // 신청을 쓰는 중에는 화면을 바꾸지 않는다
   const key = view && store.get(token), n = seq; if (!key) return;
-  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view) return; if (r.st === 'bad') return boot(); show(r); } catch (e) { }
+  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view || form) return; if (r.st === 'bad') return boot(); show(r); } catch (e) { }
 }
 
 document.addEventListener('submit', async e => {
   e.preventDefault();
+  if (e.target.dataset.form === 'req') return sendReq(e.target);
   const f = e.target, err = document.getElementById('err'), btn = f.querySelector('button'), n = seq;
   const p = document.getElementById('p1').value, p2 = document.getElementById('p2');
   err.textContent = '';
@@ -121,8 +175,16 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.tab && view) { tab = b.dataset.tab; draw(); scrollTo(0, 0); }
+  if (b.dataset.tab && view) { form = null; tab = b.dataset.tab; draw(); scrollTo(0, 0); }
   else if (b.dataset.act === 'retry') boot();
+  else if (b.dataset.act === 'req') { const l = (view?.next || []).find(x => x.id === b.dataset.id); if (l) { form = { l, kind: 'move' }; draw(); scrollTo(0, 0); } }
+  else if (b.dataset.act === 'formClose') { form = null; draw(); }
+  else if (b.dataset.kind && form) { form.kind = b.dataset.kind; for (const x of app.querySelectorAll('[data-kind]')) x.setAttribute('aria-pressed', x === b); document.getElementById('wants').hidden = form.kind !== 'move'; }
+  else if (b.dataset.act === 'reqCancel') {
+    b.disabled = true; const n = seq;
+    try { const ok = await rpc('mv_request_cancel', { p_key: store.get(token), p_id: b.dataset.id }); if (n !== seq) return; msg = ok ? '신청을 취소했어요.' : '이미 처리된 신청이에요.'; await loadReqs(); if (n === seq && view) draw(); }
+    catch (x) { b.disabled = false; b.textContent = '연결하지 못했어요. 다시 누르기'; }
+  }
   else if (b.dataset.act === 'out') {
     const key = store.get(token); store.set(token, null); view = null;
     try { await rpc('mv_logout', { p_key: key }); } catch (x) { }

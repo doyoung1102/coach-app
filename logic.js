@@ -85,7 +85,7 @@ export const isLocked = (l, today) => !!l.mid && l.status !== 'plan' && procDay(
 
 // ---------- 기록 (S.hist, 앱 안에서 지우지 않음) ----------
 export const ST_LABEL = { plan: '예정', ok: '진행', noshow: '노쇼·차감', miss: '회원 휴강', off: '휴강', del: '삭제' };
-export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작' };
+export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청' };
 export const kindOf = (from, to) => (HELD.includes(from) && !HELD.includes(to)) || (to === 'plan' && from !== 'plan') ? 'undo' : 'proc';
 export const KIND_LABEL = { proc: '처리', undo: '되돌림' };
 const whyOf = (st, why) => (st === 'miss' || st === 'off') && why ? why : undefined;
@@ -131,15 +131,23 @@ export function restoreLesson(S, l, prev, opts = {}) {
 
 // 레슨 옮기기. 차감된 레슨이 등록분 경계를 넘으면 남은 횟수가 말없이 바뀌므로 막는다.
 // 예정 레슨에 남은 pre 표시는 옮길 때 지운다 (옮긴 뒤 진행하면 이번 등록분에서 차감되도록)
+// 고정 시간으로 생긴 레슨을 다른 날로 옮기면 처음 날짜를 그 고정 시간의 skip에 적는다. 안 적으면 다음에 고정 시간을 더할 때 처음 날짜에 레슨이 또 생긴다
+// home: 처음 날짜 (이미 옮긴 레슨은 l.moved의 날짜). 아직 레슨을 만들지 않은 달은 건너뛰면 안 되므로 적지 않는다
+function skipHome(S, l, home) {
+  const s = l.slotId && (S.slots || []).find(x => x.id === l.slotId);
+  if (!s || home === l.date || !(S.gen || []).includes(home.slice(0, 7)) || (s.skip || []).includes(home)) return;
+  s.skip = [...(s.skip || []), home];
+}
 export function moveLesson(S, l, date, time, opts = {}) {
   const now = opts.now ?? Date.now();
   const m = l.mid ? memOf(S, l.mid) : null;
   if (m && HELD.includes(l.status) && inCur(m, l) !== inCur(m, { ...l, date })) return { err: 'boundary' };
   if (date === l.date && time === l.time) return { err: 'same' };
-  const l0 = leftById(S, l.mid), from = { date: l.date, time: l.time };
+  const l0 = leftById(S, l.mid), from = { date: l.date, time: l.time }, home = l.moved?.date || l.date;
   const preCleared = !!l.pre && !HELD.includes(l.status);
   Object.assign(l, { date, time, moved: from });
   if (preCleared) delete l.pre;
+  skipHome(S, l, home);
   if (l.mid) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, date, time, fd: from.date, ft: from.time, st: l.status, preCleared: preCleared || undefined, via: opts.via, l0, l1: leftById(S, l.mid) });
   return { from };
 }

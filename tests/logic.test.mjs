@@ -348,3 +348,14 @@ test('종료한 회원의 예정 레슨만 숨긴다: 지난 날·오늘·앞날
   // 종료를 풀면 남은 예정 레슨이 다시 보인다
   S.members[0].rest = ''; assert.deepEqual(L.staleOf(S, 'e'), []);
 });
+
+test('고정 시간 레슨을 다른 날로 옮기면 처음 날짜를 skip에 적는다 (다시 생기지 않게)', () => {
+  const mk = x => ({ members: [], payments: [], hist: [], gen: ['2026-12'], slots: [{ id: 's1', mid: 'a', day: 5, time: '10:00' }], lessons: [{ ...les('a', '2026-12-25', '10:00'), slotId: 's1', ...x }] });
+  let S = mk(), l = S.lessons[0], mv = (d, t = '10:00') => L.moveLesson(S, l, d, t, { now: NOW });
+  mv('2026-12-25', '11:00'); assert.equal(S.slots[0].skip, undefined);             // 시간만 바꿈
+  mv('2026-12-26'); assert.deepEqual(S.slots[0].skip, ['2026-12-25']);
+  mv('2027-02-05'); mv('2026-12-28'); assert.deepEqual(S.slots[0].skip, ['2026-12-25', '2026-12-26']);   // 아직 안 만든 2월은 적지 않음 → 2월 레슨이 정상으로 생김
+  S = mk({ date: '2026-12-26', moved: { date: '2026-12-25', time: '10:00' } }); l = S.lessons[0];           // 옛 버전에서 옮긴 레슨을 한 번 더 옮김
+  mv('2026-12-27'); assert.deepEqual(S.slots[0].skip, ['2026-12-25']);
+  S = mk({ slotId: undefined }); l = S.lessons[0]; mv('2026-12-26'); assert.equal(S.slots[0].skip, undefined);
+});

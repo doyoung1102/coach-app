@@ -20,7 +20,7 @@
 ### 1-2. 폰·PC 동기화 덮어쓰기 방지 (2단계, 한 번만)
 1. 먼저 폰과 PC **각각**에서 더보기 → "백업 파일 받기", Supabase Table Editor에서 `coach_state`를 CSV로 내보내기
 2. SQL Editor에 `supabase-sync.sql` 내용을 전부 붙여넣고 **Run** (여러 번 실행해도 안전해요. 처음 설치라면 `supabase.sql`에 이미 들어 있어요)
-3. 새 앱을 올린 뒤 폰·PC에서 앱을 다시 열고, 더보기 → 계정 · 동기화에 "앱 coach-v16 · 서버 버전 확인: 켜짐"이 보이는지 확인
+3. 새 앱을 올린 뒤 폰·PC에서 앱을 다시 열고, 더보기 → 계정 · 동기화에 "앱 coach-v17 · 서버 버전 확인: 켜짐"이 보이는지 확인
    - SQL 실행 직후 아직 옛 앱인 기기는 "저장 실패(다시 시도)"가 떠요. 정상이며 기기에는 저장돼 있다가 새 앱에서 합쳐져요.
 
 ### 1-3. 비밀번호 재설정 메일이 앱으로 돌아오게 (한 번만)
@@ -47,6 +47,13 @@
    - 실행 전에는 이 칸에 준비 안내만 보이고 나머지는 전과 똑같아요.
    - 링크가 다른 사람에게 갔으면 "새 링크"를 만들거나 "링크 끊기"를 누르세요.
 
+### 1-7. 레슨 변경 신청 켜기 (한 번만, 1-6 다음에)
+1. 폰과 PC에서 더보기 → "백업 파일 받기"
+2. SQL Editor에 `supabase-member-request.sql` 내용을 전부 붙여넣고 **Run** → "레슨 변경 신청 준비 끝"이 보이면 끝 (여러 번 실행해도 안전해요)
+3. 앱을 다시 열면 회원 화면에 "변경 신청" 버튼이 생기고, 신청이 오면 오늘 화면에 "변경 신청 n건"이 보여요.
+   - 회원은 신청만 해요. 코치가 승인해야 일정이 바뀌고, 남은 횟수는 줄지 않아요.
+   - 실행 전에는 신청 버튼이 안 보이고 나머지는 전과 똑같아요.
+
 ### 2. 이메일 인증 끄기 (혼자 쓰니까 간단하게)
 1. 왼쪽 메뉴 **Authentication → Sign In / Providers → Email**
 2. **Confirm email** 끄기 → Save
@@ -56,7 +63,7 @@
 2. 이름: `coach-app`, **Public** 선택 → Create repository
 3. "uploading an existing file" 링크 클릭
 4. 이 폴더의 파일을 전부 끌어다 놓기
-   - index.html, app.js, logic.js, sync.js, account.js, member-share.js, member.html, member.js, config.js, sw.js, manifest.webmanifest, icon-192.png, icon-512.png, supabase.sql, supabase-sync.sql, supabase-member.sql, README.md
+   - index.html, app.js, logic.js, sync.js, account.js, member-share.js, member.html, member.js, config.js, sw.js, manifest.webmanifest, icon-192.png, icon-512.png, supabase.sql, supabase-sync.sql, supabase-member.sql, supabase-member-request.sql, README.md
    - **coach-seed.json(회원 데이터)은 절대 올리지 마세요**
 5. 아래 **Commit changes**
 6. 저장소 **Settings → Pages** → Source: **Deploy from a branch**, Branch: **main / (root)** → Save

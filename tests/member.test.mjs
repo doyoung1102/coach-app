@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../logic.js';
-import { buildView, buildItems, linkUrl, pushViews, listLinks } from '../member-share.js';
+import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState } from '../member-share.js';
 
 const S = () => ({
   coach: '김코치', venue: { name: '가상 테니스장' }, products: [], slots: [], groups: [], hist: [],
@@ -46,4 +46,14 @@ test('링크 주소: 링크 값은 # 뒤에만', () => assert.equal(linkUrl('AbC
 test('링크가 없으면 올리지 않고, SQL 실행 전이면 NO_SQL', async () => {
   const calls = []; assert.equal(await pushViews({ rpc: async f => (calls.push(f), { data: [] }) }, S(), 3, opt.today), 0); assert.deepEqual(calls, ['mv_list']);
   await assert.rejects(listLinks({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), { code: 'NO_SQL' });
+});
+test('변경 신청: req일 때만 레슨 id와 신청 표시를 보냄', () => {
+  const s = S(), v = buildView(s, s.members[0], { ...opt, req: true });
+  assert.equal(v.req, true); assert.deepEqual(v.next.map(l => l.id), ['l5', 'l6']);
+  assert.ok(!('id' in buildView(s, s.members[0], opt).next[0]));
+});
+test('신청한 레슨이 그대로인지: 옮김·처리·지움·다른 회원', () => {
+  const s = S(), r = { mid: 'm1', lid: 'l5', d: '2026-12-24', t: '10:00' };
+  assert.equal(requestState(s, r), 'ready'); assert.equal(requestState(s, { ...r, t: '11:00' }), 'changed');
+  assert.equal(requestState(s, { ...r, lid: 'l3' }), 'done'); assert.equal(requestState(s, { ...r, lid: 'zz' }), 'gone'); assert.equal(requestState(s, { ...r, mid: 'm2' }), 'gone');
 });

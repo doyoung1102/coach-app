@@ -104,7 +104,9 @@ function genMonth(ym, fromDate) {
     for (const s of S.slots) {
       if (s.day !== w) continue;
       if (s.mid) { const mm = mem(s.mid); if (!mm || isEnd(mm)) continue; }
-      const dup = S.lessons.some(l => l.date === ds && l.slotId === s.id) || S.lessons.some(l => l.date === ds && l.time === s.time && (s.mid ? l.mid === s.mid : l.gid === s.gid));
+      // 처음 만드는 달이면 다른 날에서 이날로 옮겨 온 레슨은 이날의 정규 레슨이 아니다 (정규 레슨을 따로 만든다)
+      const dup = S.lessons.some(l => l.date === ds && l.slotId === s.id && (!l.moved || l.moved.date === ds || S.gen.includes(ym))) || (S.gen.includes(ym) && S.lessons.some(l => l.slotId === s.id && l.moved?.date === ds))   // 이미 만든 달만: 이날에서 다른 날로 옮긴 레슨 (v16까지 옮긴 것은 skip에 없음)
+        || S.lessons.some(l => l.date === ds && l.time === s.time && (s.mid ? l.mid === s.mid : l.gid === s.gid));
       if (dup || (s.skip || []).includes(ds)) continue;
       S.lessons.push({ id: uid('l'), date: ds, time: s.time, dur: s.dur || 30, status: 'plan', slotId: s.id, ...(s.mid ? { mid: s.mid } : { gid: s.gid }) });
       added++;
@@ -142,6 +144,8 @@ async function markMany(ls, st, why, via) {
 // ---------- 확인 창 (앱 스타일, 브라우저 confirm 대신) ----------
 // lines: 왜 확인하는지 (한 줄씩). 돌려주는 값: 'ok'(그래도 처리) / 'fix'(바로 고치러 가기) / 'cancel'
 // / 'reload'(다른 탭이 저장해 데이터를 새로 읽느라 닫힘: 아무것도 하지 않는다)
+let reqs = [], reqOn = false, reqAt = 0, reqNoAt = 0, reqBusy = false, reqGen = 0;   // 레슨 변경 신청: 받은 목록, 서버가 준비됐는지
+const reqMine = new Set();                       // 이 기기에서 승인했는데 서버 응답을 못 받은 신청
 let askDone = null;
 function ask(lines, { okLabel = '그래도 처리', fixLabel = '', title = '한 번 더 확인해 주세요' } = {}) {
   if (askDone) askDone('cancel');
@@ -250,11 +254,11 @@ function todayHtml() {
   const sum = !ls.length ? '레슨이 없어요' : plan.length ? `${plan.length}건 남았어요` : `${ls.length}건 모두 끝났어요`;
   const head = `<div class="hd"><div class="tt"><h1>${dayK(curDate)} ${isT || pc ? DAYS[wdOf(curDate)] + '요일' : `(${DAYS[wdOf(curDate)]})`}</h1><span>${sum}</span></div><button class="ib" data-day="-1" aria-label="이전 날">${IC.l}</button><button class="ib" data-day="1" aria-label="다음 날">${IC.r}</button>${isT ? '' : '<button class="btn" data-day="0">오늘</button>'}
   <span class="sp pc">${ls.length ? `${ls.length}건 중 ${fin.length}건 끝났어요` : ''}</span>${pc ? `${plan.length ? '<button class="btn" data-act="rainMenu">날씨 휴강</button>' : ''}<button class="btn pri" data-act="addLesson">레슨 추가</button>` : ''}</div>`;
-  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${careHtml()}${earnCardHtml()}</div></div>`;
+  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${careHtml()}${earnCardHtml()}</div></div>`;
   const open = showDone || !plan.length, rest = plan.slice(1);
   const foldB = plan.length && fin.length ? `<button class="fold1" data-x="done" aria-expanded="${open}"><span>끝난 레슨 ${fin.length}건 ${open ? '접기' : '보기'}</span>${open ? IC.u : IC.d}</button>` : '';
   const list = rest.length || fin.length ? `<div class="list">${rest.map(l => lessonRow(l, true)).join('')}${foldB}${open ? fin.map(l => lessonRow(l, true)).join('') : ''}</div>` : !ls.length ? '<div class="empty">이날은 레슨이 없어요.</div>' : '';
-  return head + (nx ? nextHtml(nx) : '') + list +
+  return head + (nx ? nextHtml(nx) : '') + reqBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
     (plan.length ? `<div class="row"><button class="btn grow" data-act="allOk">남은 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨 휴강</button></div>` : '') +
     `<div class="care"><button data-filter="renew">재등록 <b>${c.renew}</b></button><button data-filter="makeup">보강 <b>${c.makeup}</b></button><button data-filter="due">미결제 <b>${c.due}</b></button></div>
   <button class="btn w" data-act="addLesson" style="margin-bottom:12px">레슨 추가 (보강·원포인트)</button>${isT ? earnSlimHtml() : ''}`;
@@ -603,9 +607,9 @@ document.addEventListener('click', async e => {
         if (r !== 'ok' || !S.lessons.includes(lid)) return;
       }
       const i = L.deleteLesson(S, lid, { via: unlockedId === lid.id ? 'fix' : undefined }); if (i < 0) return;
-      let sk = null; if (lid.slotId) { const s = S.slots.find(x => x.id === lid.slotId); if (s) { sk = s; s.skip = [...(s.skip || []), lid.date]; } }
+      let sk = null, skD = []; if (lid.slotId) { const s = S.slots.find(x => x.id === lid.slotId); if (s) { sk = s; skD = [lid.date, lid.moved?.date].filter(x => x && !(s.skip || []).includes(x)); s.skip = [...(s.skip || []), ...skD]; } }
       unlockedId = null; save(); closeSheet(); render();
-      return toast('레슨을 지웠어요', () => { L.undeleteLesson(S, lid, i); if (sk) sk.skip = (sk.skip || []).filter(x => x !== lid.date); save(); render(); }, null, `${labelOf(lid)} ${md(lid.date)} 레슨 삭제 취소 (레슨 다시 살림)`);
+      return toast('레슨을 지웠어요', () => { L.undeleteLesson(S, lid, i); if (sk) sk.skip = (sk.skip || []).filter(x => !skD.includes(x)); save(); render(); }, null, `${labelOf(lid)} ${md(lid.date)} 레슨 삭제 취소 (레슨 다시 살림)`);
     }
     case 'msgFor': { const m = mem(lid.mid); return showText('메시지', msgText(lid.status === 'off' ? 'rain' : lid.status === 'miss' ? 'makeup' : lid.status === 'noshow' ? 'noshow' : 'remind', m, lid)); }
     case 'addMember': return openMember(null);
@@ -685,6 +689,10 @@ document.addEventListener('click', async e => {
     }
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
     case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (!t && !v) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
+    case 'reqOpen': openSheet('레슨 변경 신청', `<div id="rqList">${reqListHtml()}</div>`); return reqLoad(true);
+    case 'reqOk': return reqDo(d.id, true, d.i);
+    case 'reqNo': return reqDo(d.id, false, null, $('rt-' + d.id)?.value || '');
+    case 'reqLate': return reqDo(d.id, true, null, '', true);
     case 'mvAgain': mvErr = ''; mvNoAt = 0; mvFill(); if (mvDue || mvLinks?.some(k => !k.on)) await mvPush(); return mvLoad(true);
     case 'mvMake': return mvMake(d.id);
     case 'mvReset': return mvDo(d.id, MV.resetPin, ['비밀번호를 초기화하면 같은 링크로 회원님이 새 비밀번호를 정해요.', '링크를 가진 다른 사람도 정할 수 있어요. 링크가 다른 사람에게 갔다면 초기화 대신 "새 링크"를 만들어 주세요.'], '비밀번호 초기화', '초기화했어요. 회원님이 같은 링크로 새 비밀번호를 정하면 돼요');
@@ -779,7 +787,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v16';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v17';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -906,6 +914,7 @@ function setUser(u) {
     switchAccount(user?.id || null);
     pulledOK = false; blocked = null; conflict = null; acctCtx = null; fails = 0; lastPull = 0; srvData = null; lastSv = null; guestAsked = false; clearTimeout(pushT);
     mvSrc = null; mvLinks = null; mvErr = ''; mvDue = true; mvNoAt = 0; mvAt = 0; mvBusy = false;
+    reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear();
   }
 }
 // 계정이 바뀌면 그 계정의 기기 데이터·동기화 정보·보관본으로 바꾼다 (앞 계정 데이터는 그 계정 키에 그대로 남음)
@@ -1077,7 +1086,7 @@ async function cloudPull(force) {
     if (error) throw error;
     pulledOK = true;
     await handleRow(row, ep);
-    if (mvDue && EP.ok(ep)) mvPush();              // 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
+    if (EP.ok(ep)) reqLoad().then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
     return EP.ok(ep);
   })();
   pulling = me;
@@ -1799,9 +1808,107 @@ const mvReady = () => !!(sb && user) && acc().mode !== 'basic';
 async function mvPush() {
   if (!mvReady() || !mvSrc || Date.now() - mvNoAt < 600000) return null;
   const ep = EP.take(), src = mvSrc; mvDue = false;
-  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow()); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
+  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
   catch (e) { if (!EP.ok(ep)) return null; mvDue = true; if (e.code === 'NO_SQL') mvNoAt = Date.now(); else console.info('member view push failed', e.code || ''); return null; }
 }
+// ---------- 레슨 변경 신청 (docs/spec/member-request-handoff.md) ----------
+// 회원은 신청만 남긴다. 서버에 승인을 먼저 적고(true일 때만) 이 기기에서 레슨을 바꾼다. 바꾼 기록에는 via 'req'가 남는다
+async function reqLoad(force) {
+  if (!mvReady() || Date.now() - reqNoAt < 600000 || (!force && Date.now() - reqAt < 5000)) return false;
+  const ep = EP.take(), g = ++reqGen; reqAt = Date.now();
+  try {
+    const r = await MV.listRequests(sb); if (!EP.ok(ep) || g !== reqGen) return false;   // 그사이 승인·거절했거나 더 새로 받는 중이면 늦게 온 목록은 버린다
+    reqs = r || []; if (!reqOn) { reqOn = true; mvDue = true; }   // 처음 성공: 회원 화면에 신청 버튼이 보이게 한 번 더 올림
+  } catch (e) { if (!EP.ok(ep)) return false; if (e.code === 'NO_SQL') { reqNoAt = Date.now(); reqOn = false; reqs = []; } if (g === reqGen) reqFill(); return false; }
+  reqFill(); return true;
+}
+// 승인은 됐는데 일정이 안 바뀐 신청: 레슨이 그대로이고 신청으로 바꾼 기록이 없음 (바꾼 뒤 되돌린 것은 빼기). 다른 기기가 막 저장하는 중일 수 있어 1분 기다림
+function reqLate(r) { return r.st === 'ok' && MV.requestState(S, r) === 'ready' && !(S.hist || []).some(e => e.rid === r.id) && (reqMine.has(r.id) || Date.now() - Date.parse(r.doneAt) > 60000); }
+function reqTodo() { return reqs.filter(r => mem(r.mid) && (r.st === 'wait' || reqLate(r))); }
+function reqBar() { const n = reqTodo().length; return n ? `<button class="btn ball w" id="rqBar" style="margin:0 0 12px" data-act="reqOpen">변경 신청 ${n}건 확인하기</button>` : ''; }
+let reqShown = 0;
+function reqFill() {
+  const el = $('rqList'), n = reqTodo().length;
+  if (el && $('sheet').classList.contains('open') && !reqBusy && ![...el.querySelectorAll('input')].some(i => i.value || i === document.activeElement)) el.innerHTML = reqListHtml();   // 답을 적는 중이면 그대로 둔다
+  if (n !== reqShown) { reqShown = n; if (tab === 'today' && user) render(); }
+}
+const dT = (d, t) => `${dayK(d)} (${DAYS[wdOf(d)]}) ${esc(t)}`;
+// 그 시간에 겹치는 다른 레슨 이름. 아직 레슨을 만들지 않은 달은 고정 시간으로 본다
+function reqClash(d, t, dur, lid) {
+  const mn = x => +x.slice(0, 2) * 60 + +x.slice(3, 5), a = mn(t), hit = x => mn(x.time) < a + (dur || 30) && a < mn(x.time) + (x.dur || 30);
+  const ls = S.lessons.filter(l => l.date === d && l.id !== lid && l.status !== 'miss' && l.status !== 'off' && shown(l) && hit(l));
+  const sl = S.gen.includes(d.slice(0, 7)) ? [] : S.slots.filter(s => s.day === wdOf(d) && !(s.skip || []).includes(d) && hit(s) && (s.mid ? mem(s.mid) && !isEnd(mem(s.mid)) : grp(s.gid)));
+  return [...new Set([...ls, ...sl].map(x => `${labelOf(x)} ${x.time}`))];
+}
+function reqListHtml() {
+  const ls = reqTodo(); if (!ls.length) return '<div class="empty">확인할 신청이 없어요.</div>';
+  return `<p class="meta">승인하면 일정이 바뀌고 회원님 화면에도 보여요. 남은 횟수는 줄지 않아요.</p>` + ls.map(r => {
+    const id = esc(r.id), st = MV.requestState(S, r), l = S.lessons.find(x => x.id === r.lid), off = r.kind === 'off', late = r.st === 'ok';
+    const B = (a, x, i) => `<button class="btn pri w" style="margin-top:8px" data-act="${a}" data-id="${id}"${i == null ? '' : ` data-i="${i}"`}>${x}</button>`;
+    let body;
+    if (late) body = `<p class="over" style="margin:8px 0 0">승인됐지만 일정이 아직 안 바뀌었어요.</p>${B('reqLate', off ? '회원 휴강으로 바꾸기' : `${dT(r.pick.d, r.pick.t)} · 이 시간으로 바꾸기`)}`;
+    else if (st !== 'ready') body = `<p class="over" style="margin:8px 0 0">그사이 바뀐 레슨이에요. ${st === 'gone' ? '레슨이 지워졌어요.' : st === 'done' ? '이미 처리한 레슨이에요.' : `지금은 ${dT(l.date, l.time)}이에요.`}</p>`;
+    else if (off) body = B('reqOk', '휴강으로 승인 (차감 없음)');
+    else body = (r.wants || []).map((w, i) => { const past = w.d < todayNow(), c = past ? [] : reqClash(w.d, w.t, l.dur, l.id); return past ? `<p class="meta" style="margin:8px 0 0">${dT(w.d, w.t)} · 지난 날짜</p>` : `${B('reqOk', `${dT(w.d, w.t)} 승인`, i)}${c.length ? `<p class="over" style="margin:4px 0 0">겹침: ${esc(c.join(', '))}</p>` : ''}`; }).join('');
+    return `<div class="card"><h2 style="margin-bottom:4px">${esc(mem(r.mid).name)}</h2><div class="kv"><span>원래 레슨</span><b>${dT(r.d, r.t)}</b></div><div class="kv"><span>신청</span><b>${off ? '이날 못 가요' : '시간 변경'}</b></div>${r.memo ? `<p style="margin:6px 0 0;overflow-wrap:anywhere">“${esc(r.memo)}”</p>` : ''}${body}
+    ${late ? '' : `<button class="btn w" style="margin-top:8px" data-x="tog" data-v="rn-${id}">거절</button><div id="rn-${id}" hidden><label for="rt-${id}">회원님께 보낼 답 <small>선택</small></label><input id="rt-${id}" maxlength="100" placeholder="예: 그 시간은 레슨이 있어요"><button class="btn line w" style="margin-top:8px" data-act="reqNo" data-id="${id}">거절 보내기</button></div>`}</div>`;
+  }).join('');
+}
+async function reqDo(id, yes, i, reply, late) {
+  if (reqBusy) return;
+  const ep = EP.take(), ok = () => EP.ok(ep) && !!user, r = reqs.find(x => x.id === id); if (!r) return;
+  reqBusy = true; document.querySelectorAll('#rqList button').forEach(b => b.disabled = true);
+  const pick = r.kind === 'move' ? (late ? r.pick : r.wants?.[+i]) || null : null;
+  let msg = '';
+  try {
+    if (yes) {
+      // 다른 기기에서 바꾼 것이 있으면 먼저 받아야 한다 (옛 일정을 보고 승인하지 않게)
+      for (let k = 0; k < 20 && ok() && (pushing || pulling); k++) await new Promise(x => setTimeout(x, 300));
+      const got = ok() && await cloudPull(true); if (!ok()) return;
+      if (!got) { msg = '연결을 확인하지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요'; return; }
+      if (pendingApply || blocked) { msg = '다른 기기에서 바뀐 내용이 있어요. 이 창을 닫았다가 다시 열어 주세요'; return; }
+      if (MV.requestState(S, r) !== 'ready') { msg = '그사이 바뀐 레슨이에요. 일정을 다시 확인해 주세요'; return; }
+      const l = S.lessons.find(x => x.id === r.lid), c = pick ? reqClash(pick.d, pick.t, l.dur, l.id) : [];
+      if (c.length && (await ask([`${dayK(pick.d)} ${pick.t}에 겹치는 레슨이 있어요: ${c.join(', ')}`, '그래도 이 시간으로 바꿀까요?'], { okLabel: '그래도 승인' }) !== 'ok' || !ok())) return;
+    }
+    if (!late) {
+      let done;
+      try { done = await MV.finishRequest(sb, id, yes, yes ? { pick } : { reply: reply.trim() }); }
+      catch (e) { if (!ok()) return; if (yes) reqMine.add(id); await reqLoad(true); msg = '서버 응답을 받지 못했어요. 신청이 아직 보이면 다시 눌러 주세요'; return; }
+      if (!ok()) return;                           // 승인만 적히고 계정이 바뀜: 다음에 "아직 안 바뀜"으로 보임
+      if (!done) { await reqLoad(true); msg = '회원님이 취소했거나 다른 기기에서 먼저 처리했어요'; return; }
+      reqGen++;                                    // 처리 전에 시작한 목록 받기가 이 결과를 덮지 않게
+      for (const x of [r, ...reqs]) if (x.id === id) Object.assign(x, { st: yes ? 'ok' : 'no', pick, doneAt: new Date().toISOString() });   // 받기 동안 목록이 새로 바뀌었을 수 있어 id로 찾는다
+      if (yes) reqMine.add(id);
+    }
+    if (!yes) { msg = '거절했어요. 회원님 화면에 보여요'; return; }
+    reqApply(r, pick);
+  } finally {
+    if (EP.ok(ep)) { reqBusy = false; if ($('rqList') && $('sheet').classList.contains('open')) { $('rqList').innerHTML = reqListHtml(); if (!reqTodo().length) closeSheet(); } reqFill(); if (msg) toast(msg); }
+  }
+}
+function reqApply(r, pick) {                       // 기다리는 동안 S가 바뀌었을 수 있으니 레슨을 다시 찾는다
+  const l = S.lessons.find(x => x.id === r.lid && x.mid === r.mid), name = mem(r.mid)?.name || '회원';
+  if (!l || MV.requestState(S, r) !== 'ready') return toast('승인했지만 그사이 레슨이 바뀌어 일정은 그대로 뒀어요. 확인해 주세요');
+  const tell = '회원님 화면에는 "승인"으로 남으니 따로 알려 주세요';
+  const mark = () => { const e = S.hist.at(-1); if (e?.lid === l.id && e.via === 'req') e.rid = r.id; };   // 어느 신청으로 바꿨는지 (reqLate가 비교)
+  if (r.kind === 'off') {
+    const res = setStatus(l, 'miss', '사정', 'req'); if (!res) return;
+    mark();
+    save(); render();
+    return toast(`${name} ${md(r.d)} 회원 휴강 · 차감 없음`, () => { L.undoProcess(S, l, res); save(); render(); }, null, `${name} ${md(r.d)} 휴강 취소. ${tell}`);
+  }
+  const was = { pre: l.pre, moved: l.moved };
+  const res = L.moveLesson(S, l, pick.d, pick.t, { via: 'req' }); if (res.err) return toast('일정을 바꾸지 못했어요. 레슨을 열어 직접 옮겨 주세요');
+  mark();
+  save(); render();
+  toast(`${name} ${md(r.d)} ${r.t} → ${md(pick.d)} ${pick.t}`, () => {
+    if (!S.lessons.includes(l) || L.moveLesson(S, l, r.d, r.t, { via: 'undo' }).err) return false;
+    for (const k of ['pre', 'moved']) if (was[k] === undefined) delete l[k]; else l[k] = was[k];
+    save(); render();
+  }, null, `${name} 시간 변경 취소. ${tell}`);
+}
+setInterval(() => { if (!document.hidden && reqOn) reqLoad(); }, 120000);
 async function mvLoad(force) {
   if (!mvReady() || (!force && mvLinks && Date.now() - mvAt < 2000)) return;
   const ep = EP.take();
