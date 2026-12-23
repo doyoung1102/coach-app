@@ -1,0 +1,49 @@
+// 회원 화면에 보낼 내용: 보여 줄 것만 담기는지, 남은 횟수가 코치 앱과 같은지
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as L from '../logic.js';
+import { buildView, buildItems, linkUrl, pushViews, listLinks } from '../member-share.js';
+
+const S = () => ({
+  coach: '김코치', venue: { name: '가상 테니스장' }, products: [], slots: [], groups: [], hist: [],
+  members: [
+    { id: 'm1', name: '가회원', phone: '010-0000-1111', memo: '비밀메모', join: { injury: '무릎비밀' }, total: 8, base: 1, carry: 0, since: '2026-12-01', rest: '', due: true,
+      notes: [{ d: '2026-12-20', t: '예전노트' }, { d: '2026-12-23', t: '새노트', v: 'https://ex.com/v' }, { d: '2026-12-24', t: '나쁜링크', v: 'javascript:alert(1)' }] },
+    { id: 'm2', name: '다른회원', phone: '010-2222-3333', total: 4, since: '2026-12-01', rest: '종료' }],
+  payments: [{ id: 'p1', mid: 'm1', date: '2026-12-01', amt: 987654, how: '카드' }],
+  lessons: [
+    { id: 'l0', mid: 'm1', date: '2026-11-20', time: '10:00', status: 'ok', num: 8 },
+    { id: 'l1', mid: 'm1', date: '2026-12-03', time: '10:00', status: 'ok', memo: '레슨비밀' },
+    { id: 'l2', mid: 'm1', date: '2026-12-10', time: '10:00', status: 'miss', why: '부상' },
+    { id: 'l3', mid: 'm1', date: '2026-12-17', time: '10:00', status: 'noshow' },
+    { id: 'l4', mid: 'm1', date: '2026-12-22', time: '10:00', status: 'plan' },
+    { id: 'l6', mid: 'm1', date: '2026-12-31', time: '10:00', status: 'plan', kind: 'makeup' },
+    { id: 'l5', mid: 'm1', date: '2026-12-24', time: '10:00', status: 'plan' },
+    { id: 'x1', mid: 'm2', date: '2026-12-24', time: '11:11', status: 'plan' }],
+});
+const opt = { notesFrom: '2026-12-23', today: '2026-12-23' };
+
+test('남은 횟수는 코치 앱 계산과 같고, 넘겨 쓰면 0', () => {
+  const s = S(), v = buildView(s, s.members[0], opt);
+  assert.equal(v.left, L.leftOf(s, s.members[0])); assert.equal(v.left, 5); assert.equal(v.done, 3);
+  s.members[0].base = 20; assert.equal(buildView(s, s.members[0], opt).left, 0);
+});
+test('보내지 않기로 한 내용이 들어 있지 않음', () => {
+  const s = S(), v = buildView(s, s.members[0], opt), j = JSON.stringify(v);
+  for (const bad of ['010-', '비밀', '987654', '다른회원', '11:11', '부상', '카드', '예전노트', 'javascript']) assert.ok(!j.includes(bad), bad);
+  assert.deepEqual(Object.keys(v).sort(), ['coach', 'done', 'left', 'name', 'next', 'notes', 'past', 'place', 'total', 'v']);
+});
+test('다가오는 레슨·지난 레슨 순서와 회차, 이전 등록분 제외', () => {
+  const s = S(), v = buildView(s, s.members[0], opt);
+  assert.deepEqual(v.next.map(l => [l.d, l.mk]), [['2026-12-24', false], ['2026-12-31', true]]);
+  assert.deepEqual(v.past.map(l => [l.d, l.st, l.n]), [['2026-12-17', 'noshow', 3], ['2026-12-10', 'miss', null], ['2026-12-03', 'ok', 2]]);
+});
+test('노트 시작일이 없으면 노트를 보내지 않음', () => { const s = S(); assert.deepEqual(buildView(s, s.members[0], { today: opt.today }).notes, []); });
+test('종료 회원은 null, 삭제한 회원은 항목에서 빠짐', () => {
+  assert.deepEqual(buildItems(S(), [{ mid: 'm2', notesFrom: '2026-12-01' }, { mid: '없음' }], opt.today), [{ mid: 'm2', data: null }]);
+});
+test('링크 주소: 링크 값은 # 뒤에만', () => assert.equal(linkUrl('AbC', 'https://a.io/coach-app/index.html?x=1#y'), 'https://a.io/coach-app/member.html#AbC'));
+test('링크가 없으면 올리지 않고, SQL 실행 전이면 NO_SQL', async () => {
+  const calls = []; assert.equal(await pushViews({ rpc: async f => (calls.push(f), { data: [] }) }, S(), 3, opt.today), 0); assert.deepEqual(calls, ['mv_list']);
+  await assert.rejects(listLinks({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), { code: 'NO_SQL' });
+});

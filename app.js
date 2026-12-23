@@ -4,6 +4,7 @@
 import * as L from './logic.js';
 import * as SYNC from './sync.js';
 import * as ACC from './account.js';
+import * as MV from './member-share.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -439,7 +440,8 @@ function openMember(id, to) {
   <div class="card" style="margin-top:12px"><h2>고정 시간</h2>${sl.length ? `<div class="chips">${sl.map(s => `<button data-act="delSlot" data-id="${esc(s.id)}" aria-label="${DAYS[s.day]} ${s.time} 삭제">${DAYS[s.day]} ${esc(s.time)} ✕</button>`).join('')}</div>` : '<p class="meta">고정 시간이 없어요.</p>'}
   <div class="row" style="margin-top:10px;flex-wrap:nowrap"><select id="slDay" style="width:80px" aria-label="요일">${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}">${DAYS[d]}</option>`).join('')}</select><input type="time" id="slTime" step="1800" value="19:00" class="grow" style="width:0" aria-label="시간"><button class="btn" data-act="addSlot" data-id="${esc(m.id)}">추가</button></div>
   <p class="meta" style="margin-bottom:0">고정 시간을 넣으면 매달 레슨이 자동으로 생겨요. 지우면 오늘 이후 예정 레슨이 빠져요.</p></div>
-  ${attHtml(m)}<button class="btn w" style="margin-top:10px" data-x="mview" data-id="${esc(m.id)}">회원 화면 미리보기</button>`)}
+  <div class="card" id="mbView" data-mid="${esc(m.id)}">${mvCard(m)}</div>
+  ${attHtml(m)}`)}
   ${pan('pay', `<div class="card"><h2>${lr >= 1 ? '다음 등록분 결제' : '재등록 · 결제'}</h2><select id="rPlan" aria-label="상품">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m.plan === p.k ? 'selected' : ''}>${esc(p.n)} ${won(p.f)}</option>`).join('')}</select>
   ${(S.discounts || []).length ? `<div class="chips" style="margin-top:8px">${S.discounts.map((x, i) => `<button data-rdisc="${i}">${esc(x.n)} ${x.v}%</button>`).join('')}</div>` : ''}
   ${pre && lr <= 0 ? `<label for="rSrc">결제</label><select id="rSrc"><option value="pre">${md(pre.date)} 선결제로 시작 (새 결제 없음)</option><option value="new">새로 결제 받기</option></select>` : ''}
@@ -448,11 +450,11 @@ function openMember(id, to) {
   ${pre && lr >= 0 ? `<p class="meta hi">${md(pre.date)} 다음 등록분 결제가 있어요. ${lr ? `남은 ${lr}회를 다 쓰면 ` : ''}다음 레슨을 진행·노쇼 처리할 때 새 등록분(1회차)이 자동으로 시작되고 그 레슨에 결제 표시가 붙어요.</p>` : ''}
   <div class="row" style="margin-top:8px">${lr >= 1 ? '' /* 남은 1회 이상: 위 "결제 기록 (다음 등록분)" 하나로 (상품·할인·수단을 고름) */ : `<select id="pHow" style="width:104px" aria-label="선결제 결제 방법"><option value="미지정">미지정</option><option>카드</option><option>입금</option></select><button class="btn grow" data-act="payNext" data-id="${esc(m.id)}">다음 등록분 미리 결제</button>`}<button class="btn grow" data-act="toggleDue" data-id="${esc(m.id)}">${m.due ? '미결제 해제' : '결제예정 표시'}</button></div></div>
   <div class="card"><h2>결제 내역</h2>${pays.length ? `<table class="tbl">${pays.slice(0, 6).map(p => `<tr><td>${md(p.date)}</td><td>${esc(p.how || '')}${p.next && p.how !== '선결제' ? ' · 선결제' : ''}${p.next && p.start ? ` (${md(p.start)} 시작)` : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table>` : '<p class="meta">아직 결제 기록이 없어요.</p>'}</div>`)}
-  ${pan('note', `<div class="card"><label for="nTxt" style="margin-top:0">오늘 노트</label><input id="nTxt" placeholder="배운 것, 숙제"><label for="nVid">영상 링크 <small>선택</small></label><input id="nVid" placeholder="https://" inputmode="url"><button class="btn pri w" style="margin-top:10px" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button></div>
+  ${pan('note', `<div class="card"><label for="nTxt" style="margin-top:0">오늘 노트</label><input id="nTxt" placeholder="배운 것, 숙제"><label for="nVid">영상 링크 <small>선택</small></label><input id="nVid" placeholder="https://" inputmode="url"><button class="btn pri w" style="margin-top:10px" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button><p class="meta" id="mbNote" style="margin-bottom:0">${mvNote(m)}</p></div>
   <div class="card"><h2>지난 노트</h2>${(m.notes || []).slice().reverse().map(n => `<div class="note"><b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}</div>`).join('') || '<p class="meta">아직 노트가 없어요.</p>'}</div>`)}
   ${pan('hist', histBlock(L.memberHist(S, m.id).slice(0, 30), '횟수 기록 <small>재등록·정산·조정·삭제·옮기기</small>') || '<div class="empty">아직 횟수 기록이 없어요.</div>')}
   ${pan('info', memberForm(m))}`;
-  openSheet(m.name, h);
+  openSheet(m.name, h); mvLoad();
 }
 function memberForm(m) {
   return `<label for="fName" style="margin-top:0">이름</label><input id="fName" value="${esc(m?.name || '')}">
@@ -683,6 +685,10 @@ document.addEventListener('click', async e => {
     }
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
     case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (!t && !v) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
+    case 'mvAgain': mvErr = ''; mvNoAt = 0; mvFill(); if (mvDue || mvLinks?.some(k => !k.on)) await mvPush(); return mvLoad(true);
+    case 'mvMake': return mvMake(d.id);
+    case 'mvReset': return mvDo(d.id, MV.resetPin, ['비밀번호를 초기화하면 같은 링크로 회원님이 새 비밀번호를 정해요.', '링크를 가진 다른 사람도 정할 수 있어요. 링크가 다른 사람에게 갔다면 초기화 대신 "새 링크"를 만들어 주세요.'], '비밀번호 초기화', '초기화했어요. 회원님이 같은 링크로 새 비밀번호를 정하면 돼요');
+    case 'mvCut': return mvDo(d.id, MV.cutLink, ['링크를 끊으면 회원님이 더 이상 볼 수 없어요.', '레슨 기록과 남은 횟수는 그대로예요. 다시 보여 주려면 새 링크를 만들어 보내면 돼요.'], '링크 끊기', '링크를 끊었어요');
     case 'memberCard': return showText('회원에게 보낼 문구', memberCard(mem(d.id)));
     case 'delMember': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; } const m = mem(d.id); L.deleteMember(S, m); save(); closeSheet(); render(); return toast(`${m.name}님을 삭제했어요`); }
     case 'gMk': { const g = grp(d.g), p = g.people[+d.i]; const pend = gPeople(g).filter(x => pPending(g, x) > 0); if (pend.length < 2 && !d.sure) { b.dataset.sure = 1; b.textContent = '1명뿐 · 그래도 기록'; return; } p.mk = [...(p.mk || []), TODAY]; save(); render(); return openGroup(g.id); }
@@ -773,7 +779,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v15';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v16';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -783,6 +789,7 @@ let guestAsked = false;   // 이번 로그인에서 로그인 전 데이터 가�
 let blocked = null;       // 'conflict' | 'later' | 'account' | 'stuck' — 올리지 않는 상태
 let conflict = null;      // { r, base, server, sv, picks }
 let acctCtx = null;       // 계정 확인 화면 정보
+let mvSrc = null, mvLinks = null, mvErr = '', mvDue = true, mvNoAt = 0, mvAt = 0, mvBusy = false;   // 회원 화면: 올릴 판, 링크 목록, 오류, 다시 올릴 것 있음
 let srvData = null;       // 마지막으로 받은 서버 데이터 (빈 데이터로 덮기 판단용)
 let lastNotes = [];       // 마지막 합치기 안내
 let legacyFixed = [];      // 이 계정의 옛 데이터 원본 (고정 항목, 밀려나지 않음)
@@ -898,6 +905,7 @@ function setUser(u) {
     pulling = null; pushing = false; pullAgain = false; pushAgain = false;
     switchAccount(user?.id || null);
     pulledOK = false; blocked = null; conflict = null; acctCtx = null; fails = 0; lastPull = 0; srvData = null; lastSv = null; guestAsked = false; clearTimeout(pushT);
+    mvSrc = null; mvLinks = null; mvErr = ''; mvDue = true; mvNoAt = 0; mvAt = 0; mvBusy = false;
   }
 }
 // 계정이 바뀌면 그 계정의 기기 데이터·동기화 정보·보관본으로 바꾼다 (앞 계정 데이터는 그 계정 키에 그대로 남음)
@@ -1069,6 +1077,7 @@ async function cloudPull(force) {
     if (error) throw error;
     pulledOK = true;
     await handleRow(row, ep);
+    if (mvDue && EP.ok(ep)) mvPush();              // 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
     return EP.ok(ep);
   })();
   pulling = me;
@@ -1089,6 +1098,7 @@ async function handleRow(row, ep) {
   if (a.mode !== mode) { if (a.mode === 'basic' && mode === 'ver') { prevTag = a.seen; a.ver = null; } a.mode = mode; syncStore(); }   // 서버 준비 후 처음: R10처럼 처음 맞춤 (그 전 판의 기준본이 있으면 3자 비교)
   const sv = !row ? 0 : mode === 'ver' ? +row.version : marker(row);
   srvData = row?.data || null; lastSv = sv;
+  mvSrc = row && mode === 'ver' ? { data: clone(row.data), ver: sv } : null;
   if (row?.data) delete srvData.syncWhy;          // 서버에 남은 합치기 표시는 이 기기로 가져오지 않는다
   if (blocked === 'later' && conflict && conflict.sv === sv) {   // 같은 서버 판: 이 기기에서 고친 것으로 충돌이 풀렸는지만 다시 본다
     const r = SYNC.merge(conflict.base, S, conflict.server, { owner: user.id, dev: DEV.id, devName: DEV.name });
@@ -1228,7 +1238,7 @@ async function pushGo() {
         fails++; console.info(`sync: version conflict ${fails}`);
         if (fails >= 3) { blocked = 'stuck'; return showBlocked(); }
         next = 'pull';
-      } else done(+v);
+      } else { done(+v); mvSrc = { data: snap, ver: +v }; mvPush(); }   // 회원 화면은 저장과 따로: 실패해도 저장에는 영향 없음
     } else {
       // 기본 동기화: 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친다 (완전하지 않음 → 설정에 표시)
       const { data: row, error: e1 } = await sb.from('coach_state').select('*').eq('user_id', user.id).maybeSingle();
@@ -1769,17 +1779,87 @@ function attHtml(m) {
   return `<h2>출석 현황</h2><div class="g3"><div class="calc">이번 달<b>${A.month}회</b></div><div class="calc">연속 출석<b>${A.streak}주</b></div><div class="calc">누적<b>${A.hours % 1 ? A.hours.toFixed(1) : A.hours}시간</b></div></div>
   <div class="bars" style="margin-top:10px">${A.weeks.map((w, i) => `<div class="bc ${i === 7 ? 'now' : ''}"><i style="height:${Math.round(w.n / mx * 100)}%"></i><span>${i === 7 ? '이번주' : md(w.s)}</span><small>${w.n || ''}</small></div>`).join('')}</div>`;
 }
-function openMemberView(id) {
+function openMemberView(id) {                      // 회원에게 실제로 보내는 내용(buildView)만으로 그린다
   const m = mem(id); if (!m) return;
-  const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan' && shown(l)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 4);
-  const left = leftOf(m), tot = +m.total || 0, used = Math.max(0, tot - left);
-  const [qt, qa] = quoteList()[Math.floor(Math.random() * quoteList().length)];
-  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님이 보게 될 화면이에요. 캡처해서 보내드려도 좋아요.</p>
-  <div class="hero"><div class="k">${esc(S.venue?.name || '')} · ${esc(S.coach || '')}</div><div class="hi"><b style="font-size:20px">남은 레슨</b><div class="lf"><b style="font-size:52px;line-height:1">${left}회</b></div></div>${dotsHtml(m)}<div class="k">${tot}회 중 ${used}회를 마쳤어요</div></div>
-  <div class="quote in" style="margin:12px 0 0"><span class="q">“${esc(qt)}”</span>${qa ? `<span class="a">${esc(qa)}</span>` : ''}</div>
-  ${attHtml(m)}
-  <h2>다가오는 레슨</h2>${next.length ? `<div class="list">${next.map(l => `<div class="li m" style="cursor:default;grid-template-columns:58px 1fr"><span class="t">${md(l.date)}</span><span class="nm">${DAYS[wdOf(l.date)]}요일 ${esc(l.time)}${l.kind === 'makeup' ? '<small>보강</small>' : ''}</span></div>`).join('')}</div>` : '<div class="empty">예정된 레슨이 없어요.</div>'}`);
+  const V = MV.buildView(S, m, { notesFrom: mvLinkOf(id)?.notesFrom || TODAY, today: TODAY }), P = { ok: '진행', noshow: '노쇼(차감)', miss: '회원 휴강', off: '휴강' };
+  if (!V) return openSheet(`${m.name}님 화면 미리보기`, '<div class="empty">종료한 회원에게는 화면이 보이지 않아요.</div>');
+  const li = (l, x) => `<div class="li m" style="cursor:default;grid-template-columns:58px 1fr"><span class="t">${md(l.d)}</span><span class="nm">${DAYS[wdOf(l.d)]}요일 ${esc(l.t)}${x ? `<small>${x}</small>` : ''}</span></div>`;
+  const n = V.notes[0];
+  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님 화면에 나오는 내용이에요. 결제 금액·연락처·메모는 보이지 않아요.</p>
+  <div class="hero"><div class="k">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</div><div class="hi"><b style="font-size:20px">남은 레슨</b><div class="lf"><b style="font-size:52px;line-height:1">${V.left}회</b></div></div>${dotsHtml(m)}<div class="k">${V.total ? `${V.total}회 중 ${V.done}회를 마쳤어요` : ''}</div></div>
+  <div class="card" style="margin-top:12px"><h2>레슨 노트 ${n ? `<small>${md(n.d)}</small>` : ''}</h2><p style="margin:0;overflow-wrap:anywhere">${n ? esc(n.t || '영상 링크') : '아직 보이는 노트가 없어요'}</p></div>
+  <h2>다가오는 레슨</h2>${V.next.length ? `<div class="list">${V.next.map(l => li(l, l.mk ? '보강' : '')).join('')}</div>` : '<div class="empty">예정된 레슨이 없어요.</div>'}
+  <h2>이번 등록분</h2>${V.past.length ? `<div class="list">${V.past.map(l => li(l, `${l.n ? l.n + '회차 · ' : ''}${P[l.st] || ''}${l.mk ? ' · 보강' : ''}`)).join('')}</div>` : '<div class="empty">아직 지난 레슨이 없어요.</div>'}`);
 }
+
+// ---------- 회원 화면 링크 (docs/spec/member-view.md). 링크 값은 만들 때 한 번만 보여 주고 어디에도 저장하지 않는다 ----------
+const mvLinkOf = id => mvLinks?.find(k => k.mid === id);
+const mvReady = () => !!(sb && user) && acc().mode !== 'basic';
+// 서버의 한 판(내용+버전)을 그대로 올린다. 그사이 버전이 바뀌면 서버가 거절(-1) → 다음에 받은 뒤 다시
+async function mvPush() {
+  if (!mvReady() || !mvSrc || Date.now() - mvNoAt < 600000) return null;
+  const ep = EP.take(), src = mvSrc; mvDue = false;
+  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow()); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
+  catch (e) { if (!EP.ok(ep)) return null; mvDue = true; if (e.code === 'NO_SQL') mvNoAt = Date.now(); else console.info('member view push failed', e.code || ''); return null; }
+}
+async function mvLoad(force) {
+  if (!mvReady() || (!force && mvLinks && Date.now() - mvAt < 2000)) return;
+  const ep = EP.take();
+  try { const r = await MV.listLinks(sb); if (!EP.ok(ep)) return; mvLinks = r || []; mvErr = ''; mvNoAt = 0; mvAt = Date.now(); }
+  catch (e) { if (!EP.ok(ep)) return; mvErr = e.code === 'NO_SQL' ? 'NO_SQL' : 'net'; if (mvErr === 'NO_SQL') mvLinks = null; }
+  mvFill();
+}
+function mvFill() {
+  const el = $('mbView'), m = el && mem(el.dataset.mid); if (!m) return;
+  el.innerHTML = mvCard(m); if ($('mbNote')) $('mbNote').textContent = mvNote(m);
+}
+const mvNote = m => { const k = mvLinkOf(m.id); return k ? `${md(k.notesFrom)}부터 쓴 노트는 회원님 화면에도 보여요.` : ''; };
+function mvCard(m) {
+  const id = esc(m.id), k = mvLinkOf(m.id), pv = `<button class="btn w" style="margin-top:8px" data-x="mview" data-id="${id}">미리보기</button>`;
+  const box = (t, b = '') => `<h2>회원 화면</h2><p class="meta">${t}</p>${b}`, again = '<button class="btn w" data-act="mvAgain">다시 확인</button>';
+  if (!mvReady()) return box('로그인하면 회원님께 남은 횟수와 레슨 기록을 보는 링크를 보낼 수 있어요.', pv);
+  if (mvErr === 'NO_SQL') return box('아직 준비 전이에요. 서버 준비(supabase-member.sql)를 한 번 실행하면 회원님께 링크를 보낼 수 있어요.', again + pv);
+  if (mvBusy) return box('링크를 만드는 중이에요…');
+  if (mvErr) return box('상태를 확인하지 못했어요. 인터넷 연결을 확인해 주세요.', again + pv);
+  if (!mvLinks) return box('확인하는 중이에요…', pv);
+  if (!k) return isEnd(m) ? box('종료한 회원이라 링크를 만들 수 없어요.') : box('회원님이 남은 횟수, 다음 레슨, 레슨 기록과 노트를 볼 수 있어요. 노트는 오늘 쓴 것부터 보여요.', `<button class="btn pri w" data-act="mvMake" data-id="${id}">초대 링크 만들기</button>` + pv);
+  const st = isEnd(m) ? '<b>종료한 회원이라 지금은 회원님께 보이지 않아요.</b>' : k.locked ? '<b class="over">비밀번호를 5번 틀려 잠겼어요. 초기화하면 풀려요.</b>' : !k.on ? '<b class="over">회원님께 보일 내용이 아직 안 올라갔어요.</b>' : '';
+  const kv = (a, b) => `<div class="kv"><span>${a}</span><b>${b}</b></div>`;
+  return `<h2>회원 화면</h2>${st ? `<p style="margin:0 0 8px">${st}</p>` : ''}${kv('처음 연 시각', k.firstAt ? when(k.firstAt) : '아직 안 열었어요')}${kv('마지막으로 본 시각', k.lastAt ? when(k.lastAt) : '-')}
+  ${!k.on && !isEnd(m) ? again : ''}<div class="g2" style="margin-top:8px">${isEnd(m) ? '' : `<button class="btn" data-act="mvMake" data-id="${id}">새 링크</button>`}<button class="btn" data-act="mvReset" data-id="${id}">비밀번호 초기화</button></div>
+  ${isEnd(m) ? '' : pv}<button class="btn line w" style="margin-top:8px" data-act="mvCut" data-id="${id}">링크 끊기</button>`;
+}
+async function mvDo(id, fn, lines, okLabel, done) {
+  const ep = EP.take();
+  if (await ask(lines, { okLabel, title: okLabel }) !== 'ok' || !EP.ok(ep) || !mvReady()) return;
+  let r; try { r = await fn(sb, id); } catch (e) { return EP.ok(ep) && toast('처리하지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요'); }
+  if (!EP.ok(ep)) return;
+  toast(r ? done : '이미 끊긴 링크예요'); return mvLoad(true);
+}
+async function mvMake(id) {
+  if (mvBusy) return;
+  const ep = EP.take(), ok = () => EP.ok(ep) && !!user;
+  if (mvLinkOf(id) && (await ask(['새 링크를 만들면 전에 보낸 링크와 비밀번호는 더 이상 쓸 수 없어요.', '회원님께 새 링크를 다시 보내 주세요.'], { okLabel: '새 링크 만들기', title: '새 링크' }) !== 'ok' || !ok())) return;
+  mvBusy = true; mvFill();
+  let token = '', msg = '';
+  try {
+    for (let i = 0; i < 20 && ok() && (SY.dirty || pushing || pulling); i++) { if (!pushing && !pulling && i % 5 === 0) pushGo(); await new Promise(r => setTimeout(r, 400)); }   // 방금 고친 내용이 서버에 올라간 뒤에
+    if (!ok()) return;
+    if (SY.dirty || pushing || pulling) msg = '아직 저장이 안 끝났어요. 이 창을 닫고 "저장됨"이 보이면 다시 눌러 주세요';
+    else token = await MV.makeLink(sb, id);
+  } catch (e) { msg = '링크를 만들지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요'; if (e.code === 'NO_SQL') mvErr = 'NO_SQL'; }
+  if (!ok()) return;
+  if (!token) { mvBusy = false; mvFill(); return toast(msg || '링크를 만들지 못했어요. 다시 눌러 주세요'); }
+  let n = await mvPush();
+  if (ok() && !(n > 0)) { await cloudPull(true); if (ok()) n = await mvPush(); }   // 다른 기기가 먼저 저장했으면 받은 뒤 한 번 더
+  if (!ok()) return;
+  mvBusy = false; await mvLoad(true);
+  const m = mem(id); if (!ok() || !m) return;
+  showText('회원 화면 링크', MV.inviteText(S, m, MV.linkUrl(token, location.href)));
+  $('shBody').insertAdjacentHTML('afterbegin', `<p style="margin:0 0 10px"><b>${esc(m.name)}님께만 보내 주세요.</b> 이 링크는 지금 한 번만 보여요. 창을 닫으면 새로 만들어야 해요.</p>${n > 0 ? '' : '<p class="over" style="margin:0 0 10px">회원님께 보일 내용이 아직 안 올라갔어요. 인터넷이 연결되면 다시 올려요.</p>'}`);
+  $('shBody').insertAdjacentHTML('beforeend', `<button class="btn w" style="margin-top:8px" data-member="${esc(id)}">회원 정보로</button>`);
+}
+
 
 // ---------- 회원 가입 정보 ----------
 function joinHtml(m) {

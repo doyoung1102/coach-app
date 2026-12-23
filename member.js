@@ -1,0 +1,134 @@
+// 매치업 — 회원 화면 (보기 전용, docs/spec/member-view.md)
+// 코치 앱의 코드·데이터를 불러오지 않는다(R8). 이름·링크 값·비밀번호를 console에 찍지 않는다(R10).
+// 주소의 # 뒤가 링크 값. 홈 화면에 추가해도 남도록 주소에서 지우지 않는다. 비밀번호는 저장하지 않고 서버가 준 열쇠만 기기에 둔다.
+
+const CFG = window.APP_CONFIG || {};
+const app = document.getElementById('app'), nav = document.getElementById('nav');
+const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const ST = { ok: '진행', noshow: '노쇼(차감)', miss: '회원 휴강', off: '휴강' };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const KEYS = 'memberView';                        // { 링크 값: 열쇠 } 한 폰에서 두 사람(가족) 것을 볼 수 있게
+const LAST = 'memberView:last';
+const store = {
+  all() { try { return JSON.parse(localStorage.getItem(KEYS)) || {}; } catch (e) { return {}; } },
+  get: t => store.all()[t],
+  set(t, k) { try { const a = store.all(); if (k) { a[t] = k; localStorage.setItem(LAST, t); } else { delete a[t]; if (localStorage.getItem(LAST) === t) localStorage.removeItem(LAST); } localStorage.setItem(KEYS, JSON.stringify(a)); } catch (e) { } },
+  last() { try { return localStorage.getItem(LAST) || ''; } catch (e) { return ''; } },
+};
+let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
+
+async function rpc(fn, args) {
+  const r = await fetch(`${CFG.SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: CFG.SUPABASE_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(args), referrerPolicy: 'no-referrer', cache: 'no-store' });
+  if (!r.ok) throw new Error('server ' + r.status);
+  return r.status === 204 ? null : r.json();
+}
+
+// ---------- 날짜 (한국 시간 기준: 해외에 있어도 레슨 시각이 어긋나지 않게) ----------
+const kst = t => new Date(+t + 9 * 3600e3).toISOString();         // 'YYYY-MM-DDTHH:MM…' 한국 시각
+const wd = d => DAYS[new Date(d + 'T00:00:00Z').getUTCDay()];
+const long = d => `${+d.slice(5, 7)}월 ${+d.slice(8, 10)}일 ${wd(d)}요일`;
+const short = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)} (${wd(d)})`;
+const ended = l => Date.parse(`${l.d}T${l.t}:00+09:00`) + (l.dur || 30) * 60e3 <= Date.now();
+
+// ---------- 화면 ----------
+function gate(title, text, body = '') {
+  nav.hidden = true; app.className = 'gate';
+  app.innerHTML = `<img src="icon-192.png" alt="매치업"><h1>${title}</h1><p>${text}</p>${body}`;
+}
+const retry = '<button class="btn pri w" data-act="retry">다시 시도</button>';
+const G = {
+  none: () => gate('초대 링크로 열어 주세요', '코치님이 보내 주신 링크를 눌러야 볼 수 있어요.'),
+  bad: () => gate('열 수 없는 링크예요', '링크가 바뀌었거나 끊겼어요. 코치님께 새 링크를 부탁해 주세요.', retry),
+  locked: () => gate('잠겨 있어요', '비밀번호를 5번 잘못 넣어서 잠갔어요. 코치님께 비밀번호 초기화를 부탁해 주세요.', retry),
+  off: () => gate('지금은 볼 수 없어요', '아직 준비 중이거나 보기가 끝났어요. 궁금한 점은 코치님께 문의해 주세요.', retry),
+  net: () => gate('연결하지 못했어요', '인터넷 연결을 확인하고 다시 시도해 주세요.', retry),
+};
+const pinBox = (id, name, ac) => `<label for="${id}">${name}</label><input id="${id}" type="password" inputmode="numeric" maxlength="6" autocomplete="${ac}" aria-describedby="err">`;
+const errBox = '<div class="err" id="err" role="alert"></div>';
+function pinNew() {
+  gate('비밀번호를 정해 주세요', '숫자 6자리예요. 다음에 이 링크를 새 기기에서 열 때 필요해요.', `<form data-form="new">${pinBox('p1', '새 비밀번호', 'new-password')}${pinBox('p2', '한 번 더', 'new-password')}${errBox}<button class="btn pri w">정하고 보기</button></form>`);
+}
+function pinAsk() {
+  gate('비밀번호를 넣어 주세요', '처음에 정하신 숫자 6자리예요. 잊으셨으면 코치님께 초기화를 부탁해 주세요.', `<form data-form="login">${pinBox('p1', '비밀번호', 'current-password')}${errBox}<button class="btn pri w">보기</button></form>`);
+}
+
+const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
+const noteCard = n => `<div class="card"><div class="k"><span>레슨 노트</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 보기</a>` : ''}</div>`;
+const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}</span>`);
+function draw() {
+  const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = V.notes || [];
+  const total = +V.total || 0, left = +V.left || 0, a = viewAt ? kst(Date.parse(viewAt)) : '';
+  const dots = total > 0 && total <= 40 ? `<div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</div>` : '';
+  const foot = `<p class="foot">${a ? `${+a.slice(5, 7)}월 ${+a.slice(8, 10)}일 ${a.slice(11, 16)} 기준` : ''}</p>`;
+  const H = {
+    home: () => `<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
+      <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
+      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}` : '예정된 레슨이 없어요'}</div></div>
+      ${notes[0] ? noteCard(notes[0]) : ''}
+      ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}${foot}
+      <button class="txt" data-act="out">이 기기에서 나가기</button>`,
+    log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l)).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
+      <h2>이번 등록분</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : '<div class="empty">아직 지난 레슨이 없어요</div>'}${foot}`,
+    note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${notes.map(noteCard).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
+  };
+  app.className = 'in'; nav.hidden = false;
+  app.innerHTML = H[tab]();
+  for (const b of nav.querySelectorAll('button')) b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+}
+
+// ---------- 흐름 ----------
+function show(r) {
+  if (r.key) store.set(token, r.key);
+  if (r.st === 'ok') { view = r.data; viewAt = r.at; draw(); return; }
+  view = null; (G[r.st] || G.bad)();
+}
+async function boot() {
+  const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
+  token = location.hash.slice(1) || store.last(); view = null; tab = 'home';
+  if (!token) return G.none();
+  try {
+    const key = store.get(token);
+    if (key) {
+      const r = await rpc('mv_read', { p_key: key }); if (n !== seq) return;
+      if (r.st !== 'bad') return show(r);
+      store.set(token, null);                      // 열쇠가 끊김(초기화·새 링크·기간 지남)
+    }
+    const s = await rpc('mv_status', { p_token: token }); if (n !== seq) return;
+    s.st === 'new' ? pinNew() : s.st === 'pin' ? pinAsk() : (G[s.st] || G.bad)();
+  } catch (e) { if (n === seq) G.net(); }
+}
+async function refresh() {                         // 다시 화면으로 돌아왔을 때 새 내용으로. 실패하면 보던 화면 그대로(기준 시각이 보임)
+  const key = view && store.get(token), n = seq; if (!key) return;
+  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view) return; if (r.st === 'bad') return boot(); show(r); } catch (e) { }
+}
+
+document.addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, err = document.getElementById('err'), btn = f.querySelector('button'), n = seq;
+  const p = document.getElementById('p1').value, p2 = document.getElementById('p2');
+  err.textContent = '';
+  if (!/^\d{6}$/.test(p)) return void (err.textContent = '숫자 6자리를 넣어 주세요.');
+  if (p2 && p2.value !== p) return void (err.textContent = '두 번호가 서로 달라요.');
+  btn.disabled = true;
+  try {
+    const r = await rpc(p2 ? 'mv_set_pin' : 'mv_login', { p_token: token, p_pin: p }); if (n !== seq) return;
+    if (r.st === 'weak') err.textContent = '너무 쉬운 번호예요. 다른 번호로 정해 주세요.';
+    else if (r.st === 'bad' && p2) boot();          // 그사이 다른 기기에서 먼저 정함
+    else if (r.st === 'bad') { err.textContent = '맞지 않아요. 5번 틀리면 잠겨요.'; document.getElementById('p1').value = ''; }
+    else show(r);
+  } catch (x) { if (n === seq) err.textContent = '연결하지 못했어요. 다시 시도해 주세요.'; }
+  btn.disabled = false;
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.tab && view) { tab = b.dataset.tab; draw(); scrollTo(0, 0); }
+  else if (b.dataset.act === 'retry') boot();
+  else if (b.dataset.act === 'out') {
+    const key = store.get(token); store.set(token, null); view = null;
+    try { await rpc('mv_logout', { p_key: key }); } catch (x) { }
+    boot();
+  }
+});
+addEventListener('hashchange', boot);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+boot();
