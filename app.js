@@ -225,7 +225,7 @@ function render() {
   bindInputs();
 }
 function loginHtml() {
-  return `<div class="lg" id="lgv"><div class="lgh">${LOGO}<b>매치업</b><p>레슨 횟수와 일정을 한곳에서</p></div><div class="lgf">
+  return `<div class="lg" id="lgv"><div class="lgh">${LOGO}<b>매치업</b><p>레슨의 순간을, 성장의 기록으로</p></div><div class="lgf">
   ${loginFields()}<button class="btn pri" data-act="login">로그인</button><button class="lk" data-act="pwForgot">비밀번호를 잊었어요</button><span class="grow sp"></span>
   <button class="btn" data-act="signup">처음이신가요? 가입하기</button><p class="meta" style="margin:8px 2px 0;text-align:center">가입할 때도 위 칸에 이메일과 비밀번호를 적어 주세요.</p>
   <button class="lk q" data-x="skipLogin">로그인 없이 이 기기에서만 쓰기</button></div></div>`;
@@ -336,20 +336,21 @@ function settle(k) {
   const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
   return { d, pays, tot, held, mins, est: P.mode === 'rate' ? tot * (+P.rate || 0) / 100 : mins / 60 * (+P.hourly || 0), how: P.mode === 'rate' ? `비율제 ${+P.rate || 0}%` : `시급제 ${won(P.hourly)}` };
 }
-const MORE = { pay: ['정산', payHtml], prod: ['상품 · 가격 · 할인', prodHtml], venue: ['테니스장 · 코치 정보', venueHtml], data: ['백업 · 회원 불러오기', dataHtml], quote: ['명언 설정', () => quoteSettingsHtml()], acct: ['계정 · 동기화', () => accountHtml()] };
+const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + '<h2>오늘의 명언</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
 function moreHtml() {
   if (MORE[moreView]) return `<div class="nar"><div class="hd"><button class="ib" data-x="more" data-v="" aria-label="더보기로 돌아가기">${IC.l}</button><div class="tt"><h1>${MORE[moreView][0]}</h1></div></div>${MORE[moreView][1]()}</div>`;
   const s = settle(0), p0 = S.products[0];
   const mi = (k, t, x) => `<button class="mi" data-x="more" data-v="${k}"><span>${t}<small>${x}</small></span>${IC.r}</button>`;
   return `<div class="hd"><div class="tt"><h1>더보기</h1></div></div><div class="mg"><div><button class="card" data-x="more" data-v="pay"><div class="kv"><b style="font-size:18px">${s.d.getMonth() + 1}월 정산</b><b>자세히</b></div>
   <div style="color:var(--sub);margin-top:6px">예상 내 수입</div><div class="money">${won(s.est)}</div><div class="kv"><span>결제 ${s.pays.length}건</span><b>${won(s.tot)}</b></div><div class="kv"><span>정산 방식</span><b>${s.how}</b></div></button>${acctCard()}</div>
-  <div class="list">${mi('prod', '상품 · 가격 · 할인', p0 ? `${esc(p0.n)} ${won(p0.f)}${S.products.length > 1 ? ' 외' : ''}` : '아직 없어요')}${mi('venue', '테니스장 · 코치 정보', esc(S.venue?.name || '이름을 넣어 주세요'))}${mi('data', '백업 · 회원 불러오기', '백업 파일, 엑셀로 회원 추가')}${mi('quote', '명언 설정', '오늘 화면 아래 한마디')}${window.APP_CONFIG?.SUPABASE_URL ? mi('acct', '계정 · 동기화', user ? '이전 상태 되살리기, 앱 버전' : '로그인, 이전 상태 되살리기') : ''}</div></div>`;
+  <div class="list">${mi('prod', '가격 정보', p0 ? `${esc(p0.n)} ${won(p0.f)}${S.products.length > 1 ? ' 외' : ''}` : '상품, 할인')}${mi('venue', '업장 정보', esc(S.venue?.name || '이름을 넣어 주세요'))}${mi('data', '데이터 · 백업', '백업 파일, 회원 명단 불러오기')}${mi('comm', '커뮤니티', '준비 중')}${window.APP_CONFIG?.SUPABASE_URL ? mi('acct', '계정 관리', blocked ? '확인이 필요해요' : user ? '폰과 PC가 같은 내용을 봐요' : curUid ? '인터넷 연결을 기다리는 중' : '로그인') : ''}</div></div>`;
 }
+// 평소에는 숨기고, 코치님이 하실 일이 있을 때만(확인 필요·새 비밀번호·로그인 전) 정산 아래에 보여 준다. 로그아웃은 계정 관리 안에 있다
 function acctCard() {
-  if (!window.APP_CONFIG?.SUPABASE_URL) return '';
+  if (!window.APP_CONFIG?.SUPABASE_URL || (!blocked && !recoveryPending && (user || curUid))) return '';
   const st = blocked ? '<b class="over">확인이 필요해요. 지금은 클라우드에 안 올라가요</b>' : user ? '<span class="up" style="font-weight:700">폰과 PC에서 같은 내용을 봐요</span>' : curUid ? '인터넷에 연결되면 클라우드와 맞춰요' : '로그인하면 폰을 바꿔도 그대로예요';
   const bt = blocked ? '<button class="btn pri" data-act="syncOpen">확인하기</button>' : user && recoveryPending ? '<button class="btn pri" data-act="pwReopen">새 비밀번호 정하기</button>' : user || curUid ? '<button class="btn" data-act="logout">로그아웃</button>' : '<button class="btn pri" data-x="more" data-v="acct">로그인</button>';
-  return `<div class="card row" style="flex-wrap:nowrap"><div class="grow"><b style="font-size:18px">계정 · 동기화</b><div style="font-size:15px;color:var(--sub)">${st}</div></div>${bt}</div>`;
+  return `<div class="card row" style="flex-wrap:nowrap"><div class="grow"><b style="font-size:18px">계정</b><div style="font-size:15px;color:var(--sub)">${st}</div></div>${bt}</div>`;
 }
 function payHtml() {
   const s = settle(moreMonth), P = S.pay;
@@ -365,6 +366,9 @@ function prodHtml() {
   <button class="btn w" data-act="addProduct" style="margin-top:10px">상품 추가</button></div>
   <div class="card"><h2>할인 <small>없으면 비워 두세요</small></h2>${(S.discounts || []).map((x, i) => `<div class="row" style="margin-top:6px"><input data-disc="${i}" data-f="n" value="${esc(x.n)}" class="grow" style="width:0" aria-label="할인 이름"><input data-disc="${i}" data-f="v" value="${esc(x.v)}" inputmode="numeric" style="width:70px" aria-label="할인 %"><span class="meta">%</span><button class="btn dan" data-act="delDisc" data-i="${i}" aria-label="할인 삭제">✕</button></div>`).join('')}
   <button class="btn w" data-act="addDisc" style="margin-top:10px">할인 추가</button></div>`;
+}
+function commHtml() {
+  return '<div class="card"><h2>준비하고 있어요</h2><p class="meta">아직 쓸 수 있는 기능이 없어요. 준비되면 여기에서 알려 드릴게요.</p></div>';
 }
 function venueHtml() {
   return `<div class="card"><label for="vName" style="margin-top:0">테니스장 이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"></div>`;
@@ -787,7 +791,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v18';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v19';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1186,7 +1190,7 @@ function doMerge(base, server, sv) {
   const st = SYNC.mergeStats(r.mine, S);
   const parts = [st.lessons ? `레슨 처리 ${st.lessons}건` : '', st.payments ? `결제 ${st.payments}건` : ''].filter(Boolean).join(', ');
   const rp = r.notes.filter(n => n.code === 'replay').map(n => `${S.members.find(m => m.id === n.mid)?.name || ''} 남은 ${n.left}회`);
-  if (parts || lastNotes.length) toast(`다른 기기 내용과 합쳤어요${parts ? ` · ${parts} 더함` : ''}${rp.length ? ` · ${rp.join(', ')}` : ''}${lastNotes.length ? ' · 자세히: 더보기 › 계정 · 동기화' : ''}`);
+  if (parts || lastNotes.length) toast(`다른 기기 내용과 합쳤어요${parts ? ` · ${parts} 더함` : ''}${rp.length ? ` · ${rp.join(', ')}` : ''}${lastNotes.length ? ' · 자세히: 더보기 › 계정 관리' : ''}`);
 }
 function applyMerged(data, r, server, sv, why, picked = []) {
   data.hist.push(...SYNC.syncHist(S, data, { now: Date.now(), skip: picked }));
