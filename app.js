@@ -5,6 +5,7 @@ import * as L from './logic.js';
 import * as SYNC from './sync.js';
 import * as ACC from './account.js';
 import * as MV from './member-share.js';
+import * as CLIP from './clip.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -443,7 +444,7 @@ function openMember(id, to) {
   <div class="seg">${T.map(([k, n]) => `<button data-x="mt" data-v="${k}" class="${memTab === k ? 'on' : ''}" aria-pressed="${memTab === k}">${n}</button>`).join('')}</div>
   ${pan('sum', `${stale.length ? `<div class="card"><h2>처리 안 한 레슨 <small>${stale.length}건</small></h2><p class="meta">종료한 회원이라 오늘·주간 화면에는 안 보여요. 실제로 한 레슨이면 눌러서 처리하고, 아니면 그대로 두거나 지우세요.</p><div class="chips">${stale.map(l => `<button data-lesson="${esc(l.id)}">${md(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}</button>`).join('')}</div></div>` : ''}
   <div class="card">${kv('다음 레슨', esc(nextTxt(nx)) || '없음')}${kv('등록 상품', esc(planOf(m.plan)?.n || '상품 미지정'))}${kv('등록일', m.since ? dayK(m.since) + '부터 집계' : '')}${kv('초과 정산', m.carry ? `${+m.carry}회 포함` : '')}${kv('메모', esc(m.memo || ''))}</div>
-  <div class="card"><h2>레슨 노트 ${ln ? `<small>${md(ln.d)}</small>` : ''}</h2>${ln ? `<p style="margin:0 0 10px;overflow-wrap:anywhere">${esc(ln.t || '영상 링크')}</p>` : '<p class="meta">오늘 배운 것·숙제를 남겨두세요.</p>'}<button class="btn w" data-x="mt" data-v="note">노트 쓰기</button></div>
+  <div class="card"><h2>레슨 노트 ${ln ? `<small>${md(ln.d)}</small>` : ''}</h2>${ln ? `<p style="margin:0 0 10px;overflow-wrap:anywhere">${esc(ln.t || (ln.v ? '영상 링크' : '레슨 영상'))}</p>` : '<p class="meta">오늘 배운 것·숙제를 남겨두세요.</p>'}<button class="btn w" data-x="mt" data-v="note">노트 쓰기</button></div>
   <div class="g2"><button class="btn" data-act="memberCard" data-id="${esc(m.id)}">메시지 보내기</button>${active(m) ? `<button class="btn" data-act="addLesson" data-id="${esc(m.id)}">레슨 추가</button>` : ''}</div>
   <div class="card" style="margin-top:12px"><h2>고정 시간</h2>${sl.length ? `<div class="chips">${sl.map(s => `<button data-act="delSlot" data-id="${esc(s.id)}" aria-label="${DAYS[s.day]} ${s.time} 삭제">${DAYS[s.day]} ${esc(s.time)} ✕</button>`).join('')}</div>` : '<p class="meta">고정 시간이 없어요.</p>'}
   <div class="row" style="margin-top:10px;flex-wrap:nowrap"><select id="slDay" style="width:80px" aria-label="요일">${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}">${DAYS[d]}</option>`).join('')}</select><input type="time" id="slTime" step="1800" value="19:00" class="grow" style="width:0" aria-label="시간"><button class="btn" data-act="addSlot" data-id="${esc(m.id)}">추가</button></div>
@@ -458,8 +459,8 @@ function openMember(id, to) {
   ${pre && lr >= 0 ? `<p class="meta hi">${md(pre.date)} 다음 등록분 결제가 있어요. ${lr ? `남은 ${lr}회를 다 쓰면 ` : ''}다음 레슨을 진행·노쇼 처리할 때 새 등록분(1회차)이 자동으로 시작되고 그 레슨에 결제 표시가 붙어요.</p>` : ''}
   <div class="row" style="margin-top:8px">${lr >= 1 ? '' /* 남은 1회 이상: 위 "결제 기록 (다음 등록분)" 하나로 (상품·할인·수단을 고름) */ : `<select id="pHow" style="width:104px" aria-label="선결제 결제 방법"><option value="미지정">미지정</option><option>카드</option><option>입금</option></select><button class="btn grow" data-act="payNext" data-id="${esc(m.id)}">다음 등록분 미리 결제</button>`}<button class="btn grow" data-act="toggleDue" data-id="${esc(m.id)}">${m.due ? '미결제 해제' : '결제예정 표시'}</button></div></div>
   <div class="card"><h2>결제 내역</h2>${pays.length ? `<table class="tbl">${pays.slice(0, 6).map(p => `<tr><td>${md(p.date)}</td><td>${esc(p.how || '')}${p.next && p.how !== '선결제' ? ' · 선결제' : ''}${p.next && p.start ? ` (${md(p.start)} 시작)` : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table>` : '<p class="meta">아직 결제 기록이 없어요.</p>'}</div>`)}
-  ${pan('note', `<div class="card"><label for="nTxt" style="margin-top:0">오늘 노트</label><input id="nTxt" placeholder="배운 것, 숙제"><label for="nVid">영상 링크 <small>선택</small></label><input id="nVid" placeholder="https://" inputmode="url"><button class="btn pri w" style="margin-top:10px" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button><p class="meta" id="mbNote" style="margin-bottom:0">${mvNote(m)}</p></div>
-  <div class="card"><h2>지난 노트</h2>${(m.notes || []).slice().reverse().map(n => `<div class="note"><b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}</div>`).join('') || '<p class="meta">아직 노트가 없어요.</p>'}</div>`)}
+  ${pan('note', `<div class="card"><label for="nTxt" style="margin-top:0">오늘 노트</label><input id="nTxt" placeholder="배운 것, 숙제"><div id="clipBox" data-mid="${esc(m.id)}">${clipBox(m)}</div><details class="fold" style="margin-top:12px"><summary>유튜브 등 영상 링크로 넣기</summary><label for="nVid">영상 링크</label><input id="nVid" placeholder="https://" inputmode="url"></details><button class="btn pri w" style="margin-top:12px" id="nSave" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button><p class="meta" id="mbNote" style="margin-bottom:0">${mvNote(m)}</p></div>
+  <div class="card"><h2>지난 노트</h2>${(m.notes || []).slice().reverse().map(n => `<div class="note"><b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}</div>`).join('') || '<p class="meta">아직 노트가 없어요.</p>'}</div>`)}
   ${pan('hist', histBlock(L.memberHist(S, m.id).slice(0, 30), '횟수 기록 <small>재등록·정산·조정·삭제·옮기기</small>') || '<div class="empty">아직 횟수 기록이 없어요.</div>')}
   ${pan('info', memberForm(m))}`;
   openSheet(m.name, h); mvLoad();
@@ -507,7 +508,7 @@ function msgText(kind, m, l) {
 function memberCard(m) {
   const next = S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan' && shown(l)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const notes = (m.notes || []).slice(-3).reverse();
-  return [`🎾 ${m.name}님 레슨 현황 (${S.coach || ''})`, `· 남은 레슨: ${leftOf(m)}/${m.total}회`, next[0] ? `· 다음 레슨: ${md(next[0].date)}(${DAYS[wdOf(next[0].date)]}) ${next[0].time}` : '', ...notes.map(n => `· ${md(n.d)} ${n.t}${n.v ? ' ' + n.v : ''}`), '휴강·보강은 편하게 답장 주세요!'].filter(Boolean).join('\n');
+  return [`🎾 ${m.name}님 레슨 현황 (${S.coach || ''})`, `· 남은 레슨: ${leftOf(m)}/${m.total}회`, next[0] ? `· 다음 레슨: ${md(next[0].date)}(${DAYS[wdOf(next[0].date)]}) ${next[0].time}` : '', ...notes.map(n => `· ${md(n.d)} ${n.t}${n.v ? ' ' + n.v : ''}${CLIP.urlOf(n, TODAY) && mvLinkOf(m.id) ? ' (영상은 회원 화면에서 볼 수 있어요)' : ''}`), '휴강·보강은 편하게 답장 주세요!'].filter(Boolean).join('\n');
 }
 function showText(title, txt) {
   openSheet(title, `<textarea id="msgTxt">${esc(txt)}</textarea><div class="row" style="margin-top:8px"><button class="btn ball grow" data-act="copyMsg">복사</button>${navigator.share ? '<button class="btn" data-act="shareMsg">공유</button>' : ''}</div>`);
@@ -691,8 +692,12 @@ document.addEventListener('click', async e => {
         () => { if (!L.undoPrepay(S, pay)) { toast('이미 새 등록분에 쓴 선결제라 되돌릴 수 없어요'); return false; } m.due = prevDue; save(); render(); if ($('sheet').classList.contains('open')) openMember(m.id); },
         null, `${m.name} 선결제 기록 취소 · 결제 기록 지움`);
     }
+    case 'clipClear': if (!clipBusy) { clipReset(); clipFill(); } return;
+    case 'clipPlay': return clipPlay();
+    case 'clipShow': return clipShow(b);
+    case 'clipDel': return clipDel(d.id, d.p);
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
-    case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (!t && !v) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
+    case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (clipBusy) return; const hasClip = clip?.mid === m.id; if (!t && !v && !hasClip) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); if (hasClip) return clipSave(m.id, t, v); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
     case 'reqOpen': openSheet('레슨 변경 신청', `<div id="rqList">${reqListHtml()}</div>`); return reqLoad(true);
     case 'reqOk': return reqDo(d.id, true, d.i);
     case 'reqNo': return reqDo(d.id, false, null, $('rt-' + d.id)?.value || '');
@@ -702,7 +707,7 @@ document.addEventListener('click', async e => {
     case 'mvReset': return mvDo(d.id, MV.resetPin, ['비밀번호를 초기화하면 같은 링크로 회원님이 새 비밀번호를 정해요.', '링크를 가진 다른 사람도 정할 수 있어요. 링크가 다른 사람에게 갔다면 초기화 대신 "새 링크"를 만들어 주세요.'], '비밀번호 초기화', '초기화했어요. 회원님이 같은 링크로 새 비밀번호를 정하면 돼요');
     case 'mvCut': return mvDo(d.id, MV.cutLink, ['링크를 끊으면 회원님이 더 이상 볼 수 없어요.', '레슨 기록과 남은 횟수는 그대로예요. 다시 보여 주려면 새 링크를 만들어 보내면 돼요.'], '링크 끊기', '링크를 끊었어요');
     case 'memberCard': return showText('회원에게 보낼 문구', memberCard(mem(d.id)));
-    case 'delMember': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; } const m = mem(d.id); L.deleteMember(S, m); save(); closeSheet(); render(); return toast(`${m.name}님을 삭제했어요`); }
+    case 'delMember': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; } const m = mem(d.id), cs = (m.notes || []).filter(n => n.c).map(n => n.c.p); L.deleteMember(S, m); if (CLIP.ready(sb, user)) cs.forEach(p => CLIP.remove(sb, p).catch(() => { })); save(); closeSheet(); render(); return toast(`${m.name}님을 삭제했어요`); }
     case 'gMk': { const g = grp(d.g), p = g.people[+d.i]; const pend = gPeople(g).filter(x => pPending(g, x) > 0); if (pend.length < 2 && !d.sure) { b.dataset.sure = 1; b.textContent = '1명뿐 · 그래도 기록'; return; } p.mk = [...(p.mk || []), TODAY]; save(); render(); return openGroup(g.id); }
     case 'gRenew': { const g = grp(d.g), p = g.people[+d.i]; Object.assign(p, { base: 0, since: TODAY, abs: [], mk: [] }); save(); render(); openGroup(g.id); return toast(`${p.name}님 새 4회 시작`); }
     case 'gOut': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '빼기'; return; } const g = grp(d.g); g.people[+d.i].out = true; save(); render(); return openGroup(g.id); }
@@ -791,7 +796,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v19';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v21';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -976,6 +981,7 @@ async function initCloud() {
     if (!user && curUid && !error) switchAccount(null);
     if (RECOVERY && user) setTimeout(openPwReset, 0);
     if (user) await cloudPull(true); else setSt('이 기기에 저장됨');
+    clipSweep();
   } catch (e) { importTry++; sb = null; setSt('오프라인 · 이 기기에 저장됨'); }
   initing = false;
   startGen();                                      // R15: 첫 받기가 끝난 뒤(성공·실패) 레슨 자동 생성
@@ -1797,10 +1803,10 @@ function openMemberView(id) {                      // 회원에게 실제로 보
   const V = MV.buildView(S, m, { notesFrom: mvLinkOf(id)?.notesFrom || TODAY, today: TODAY }), P = { ok: '진행', noshow: '노쇼(차감)', miss: '회원 휴강', off: '휴강' };
   if (!V) return openSheet(`${m.name}님 화면 미리보기`, '<div class="empty">종료한 회원에게는 화면이 보이지 않아요.</div>');
   const li = (l, x) => `<div class="li m" style="cursor:default;grid-template-columns:58px 1fr"><span class="t">${md(l.d)}</span><span class="nm">${DAYS[wdOf(l.d)]}요일 ${esc(l.t)}${x ? `<small>${x}</small>` : ''}</span></div>`;
-  const n = V.notes[0];
+  const n = V.notes[0], nv = n?.c ? clipBtn(n.c) : '';
   openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님 화면에 나오는 내용이에요. 결제 금액·연락처·메모는 보이지 않아요.</p>
   <div class="hero"><div class="k">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</div><div class="hi"><b style="font-size:20px">남은 레슨</b><div class="lf"><b style="font-size:52px;line-height:1">${V.left}회</b></div></div>${dotsHtml(m)}<div class="k">${V.total ? `${V.total}회 중 ${V.done}회를 마쳤어요` : ''}</div></div>
-  <div class="card" style="margin-top:12px"><h2>레슨 노트 ${n ? `<small>${md(n.d)}</small>` : ''}</h2><p style="margin:0;overflow-wrap:anywhere">${n ? esc(n.t || '영상 링크') : '아직 보이는 노트가 없어요'}</p></div>
+  <div class="card" style="margin-top:12px"><h2>레슨 노트 ${n ? `<small>${md(n.d)}</small>` : ''}</h2><p style="margin:0;overflow-wrap:anywhere">${n ? esc(n.t || (n.v ? '영상 링크' : '레슨 영상')) : '아직 보이는 노트가 없어요'}</p>${nv}</div>
   <h2>다가오는 레슨</h2>${V.next.length ? `<div class="list">${V.next.map(l => li(l, l.mk ? '보강' : '')).join('')}</div>` : '<div class="empty">예정된 레슨이 없어요.</div>'}
   <h2>이번 등록분</h2>${V.past.length ? `<div class="list">${V.past.map(l => li(l, `${l.n ? l.n + '회차 · ' : ''}${P[l.st] || ''}${l.mk ? ' · 보강' : ''}`)).join('')}</div>` : '<div class="empty">아직 지난 레슨이 없어요.</div>'}`);
 }
@@ -1971,6 +1977,100 @@ async function mvMake(id) {
   $('shBody').insertAdjacentHTML('beforeend', `<button class="btn w" style="margin-top:8px" data-member="${esc(id)}">회원 정보로</button>`);
 }
 
+
+// ---------- 레슨 클립 (clip.js, supabase-clip.sql) ----------
+// 고른 영상은 저장을 누를 때 10초로 줄여 올린다. 올리기가 끝난 뒤에만 노트를 남긴다(올리다 실패하면 적은 글과 고른 영상은 그대로)
+let clip = null, clipBusy = false;               // clip: { mid, file, url, start, dur }
+const clipMin = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function clipReset() { if (clip) URL.revokeObjectURL(clip.url); clip = null; }
+function clipFill() { const el = $('clipBox'), m = el && mem(el.dataset.mid); if (m) el.innerHTML = clipBox(m); }
+function clipBox(m) {
+  if (clip && clip.mid !== m.id && !clipBusy) clipReset();
+  const head = '<label>레슨 영상 <small>선택 · 최대 10초 · 소리 없음</small></label>';
+  if (clipBusy) return head + '<p class="meta hi" id="clipMsg" role="status">영상을 저장하는 중이에요…</p>';
+  if (!CLIP.ready(sb, user)) return head + '<p class="meta">로그인하고 인터넷에 연결되면 영상을 넣을 수 있어요.</p>';
+  if (!clip) return head + `<div class="g2"><button class="btn" data-clip-pick="clipCam">지금 찍기</button><button class="btn" data-clip-pick="clipAlb">앨범에서 고르기</button></div>
+  <input type="file" id="clipCam" accept="video/*" capture="environment" hidden><input type="file" id="clipAlb" accept="video/*" hidden><p class="meta" style="margin-bottom:0">${CLIP.KEEP_DAYS}일 동안 볼 수 있고 그 뒤에는 지워져요.</p>`;
+  const long = clip.dur > CLIP.MAX_SEC + .05, [a, z] = CLIP.range(clip.start, clip.dur);
+  return head + `<video class="clip" id="clipV" src="${clip.url}#t=${a}" poster="${CLIP.BLANK}" muted playsinline preload="auto"></video>
+  ${long ? `<label for="clipS">보낼 10초 고르기 <small id="clipR">${clipMin(a)} ~ ${clipMin(z)}</small></label><input type="range" id="clipS" min="0" max="${Math.max(0, clip.dur - CLIP.MAX_SEC).toFixed(1)}" step="0.1" value="${a}">` : `<p class="meta">길이 ${Math.max(1, Math.round(clip.dur))}초</p>`}
+  <div class="g2" style="margin-top:8px"><button class="btn" data-act="clipPlay">${long ? '고른 10초 보기' : '영상 보기'}</button><button class="btn line" data-act="clipClear">영상 빼기</button></div>`;
+}
+async function clipPick(input) {
+  const f = input.files?.[0], mid = $('clipBox')?.dataset.mid; input.value = ''; if (!f || !mid) return;
+  if (!CLIP.typeOf()) return toast('이 브라우저에서는 영상을 줄일 수 없어요. 크롬이나 사파리를 최신으로 업데이트해 주세요');
+  const m = mem(mid), ep = EP.take();
+  if (!m.clipOk) {                                 // 회원마다 한 번만 묻고 날짜를 남긴다
+    if (await ask([`${m.name}님께 레슨 촬영과 ${CLIP.KEEP_DAYS}일 보관을 알리고 동의를 받으셨나요?`, '미성년자라면 보호자의 동의가 필요해요. 다른 회원이 함께 찍히지 않았는지도 확인해 주세요.'], { okLabel: '동의 받았어요', title: '촬영 동의 확인' }) !== 'ok' || !EP.ok(ep)) return;
+    const x = mem(mid); if (!x) return; x.clipOk = TODAY; save();
+  }
+  const url = URL.createObjectURL(f), v = document.createElement('video'); v.preload = 'metadata'; v.muted = true;
+  const dur = await new Promise(r => { const t = setTimeout(() => r(0), 15000); v.onloadedmetadata = () => { clearTimeout(t); r(v.duration); }; v.onerror = () => { clearTimeout(t); r(0); }; v.src = url; });
+  if (!dur || !isFinite(dur) || !EP.ok(ep)) { URL.revokeObjectURL(url); return EP.ok(ep) && toast('이 영상은 열 수 없어요. 다른 영상을 골라 주세요'); }
+  clipReset(); clip = { mid, file: f, url, start: 0, dur }; clipFill(); clipFirst();
+}
+// 고르자마자 첫 장면이 보이게: 소리 없이 잠깐 재생했다 멈추고, 재생이 막히면 살짝 옮겨 장면을 그리게 한다
+function clipFirst() {
+  const v = $('clipV'); if (!v || !clip) return;
+  const show = () => { if (!clip || v.ontimeupdate) return; v.pause(); v.currentTime = Math.max(.01, CLIP.range(clip.start, clip.dur)[0]); };
+  v.play().then(show, show);
+}
+function clipPlay() {
+  const v = $('clipV'); if (!v || !clip) return; const [a, z] = CLIP.range(clip.start, clip.dur);
+  v.ontimeupdate = () => { if (v.currentTime >= z) { v.pause(); v.ontimeupdate = null; } };
+  v.currentTime = a; v.play().catch(() => { });
+}
+const CLIP_ERR = { BROWSER: '이 브라우저에서는 영상을 줄일 수 없어요', READ: '영상을 읽지 못했어요. 다른 영상으로 해 주세요', HIDDEN: '화면이 꺼지거나 다른 앱으로 넘어가 멈췄어요. 화면을 켜 둔 채 다시 저장해 주세요', BIG: '영상이 너무 커요. 더 짧은 영상으로 해 주세요', PLAY: '이 화면에서는 영상을 처리할 수 없어요. 크롬이나 삼성 인터넷에서 매치업을 열어 다시 해 주세요', NO_SQL: '영상 저장소가 아직 준비 전이에요. supabase-clip.sql을 한 번 실행해 주세요', NET: '영상을 올리지 못했어요. 인터넷 연결을 확인하고 다시 저장해 주세요' };
+async function clipSave(mid, t, v) {
+  if (clipBusy || !clip) return;
+  const ep = EP.take(), who = user?.id, day = TODAY, c0 = clip, btn = $('nSave'); clipBusy = true; if (btn) btn.disabled = true; clipFill();
+  const say = x => { const el = $('clipMsg'); if (el) el.textContent = x; };
+  let c = null, code = '';
+  try {
+    const blob = await CLIP.render(c0.file, c0.start, p => say(`영상을 줄이는 중이에요 ${Math.round(p * 100)}% · 화면을 켜 두세요`));
+    if (!EP.ok(ep)) return;
+    say('영상을 올리는 중이에요…'); c = await CLIP.upload(sb, who, blob, day);
+  } catch (e) { code = e.code && CLIP_ERR[e.code] ? e.code : 'NET'; }
+  finally { clipBusy = false; if (!EP.ok(ep)) clipReset(); if (btn) btn.disabled = false; }
+  if (!EP.ok(ep)) return;                          // 그사이 계정이 바뀜: 이 계정에는 남기지 않는다
+  if (!c) { clipFill(); return toast(CLIP_ERR[code]); }
+  const m = mem(mid); if (!m) { CLIP.remove(sb, c.p).catch(() => { }); clipReset(); return toast('그사이 회원이 삭제돼 영상을 저장하지 않았어요'); }
+  m.notes = [...(m.notes || []), { d: day, t, v, c }]; clipReset(); save();
+  if (memId === mid && $('sheet').classList.contains('open') && $('clipBox')) openMember(mid);
+  toast('노트와 영상을 저장했어요');
+}
+const clipBtn = c => `<div class="cv"><button class="btn w" data-act="clipShow" data-u="${esc(c)}">영상 보기</button></div>`;
+function clipOf(n, m) {
+  if (!n.c) return ''; const u = CLIP.urlOf(n, TODAY);
+  return u ? `${clipBtn(u)}<div class="row"><span class="meta grow">${md(n.c.x)}에 지워져요</span><button class="btn line" data-act="clipDel" data-id="${esc(m.id)}" data-p="${esc(n.c.p)}">영상 지우기</button></div>` : '<div class="meta">영상 보관 기간이 끝났어요</div>';
+}
+function clipShow(b) {
+  const box = b.parentElement, v = document.createElement('video');
+  Object.assign(v, { className: 'clip', src: b.dataset.u, poster: CLIP.BLANK, controls: true, muted: true, loop: true, playsInline: true });
+  const s = document.createElement('button'); s.className = 'btn w'; s.type = 'button'; s.textContent = '느리게 보기';
+  s.onclick = () => { const slow = v.playbackRate === 1; v.playbackRate = slow ? .4 : 1; s.textContent = slow ? '원래 속도로' : '느리게 보기'; v.play().catch(() => { }); };
+  v.onerror = () => { box.innerHTML = '<p class="meta">영상을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.</p>'; };
+  box.replaceChildren(v, s); v.play().catch(() => { });
+}
+async function clipDel(mid, p) {
+  const ep = EP.take();
+  if (!CLIP.ready(sb, user)) return toast('인터넷에 연결된 뒤 다시 눌러 주세요');
+  if (await ask(['이 영상을 지울까요? 회원님 화면에서도 사라지고 되돌릴 수 없어요.', '노트에 적은 글은 그대로 남아요.'], { okLabel: '영상 지우기', title: '영상 지우기' }) !== 'ok' || !EP.ok(ep)) return;
+  try { await CLIP.remove(sb, p); } catch (e) { return EP.ok(ep) && toast('영상을 지우지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요'); }
+  if (!EP.ok(ep)) return; const m = mem(mid); if (!m) return;
+  m.notes = (m.notes || []).map(n => { if (n.c?.p !== p) return n; const { c, ...r } = n; return r; }).filter(n => n.t || n.v);
+  save(); if (memId === mid && $('sheet').classList.contains('open')) openMember(mid); toast('영상을 지웠어요');
+}
+async function clipSweep() {                       // 하루 한 번
+  if (!CLIP.ready(sb, user)) return; const k = 'coachClipSweep:' + user.id;
+  try { if (localStorage.getItem(k) === TODAY) return; await CLIP.sweep(sb, user.id); localStorage.setItem(k, TODAY); } catch (e) { }
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-clip-pick]'); if (b) $(b.dataset.clipPick)?.click(); });
+document.addEventListener('change', e => { if (e.target.id === 'clipCam' || e.target.id === 'clipAlb') clipPick(e.target); });
+document.addEventListener('input', e => {
+  if (e.target.id !== 'clipS' || !clip) return; clip.start = +e.target.value;
+  const [a, z] = CLIP.range(clip.start, clip.dur), v = $('clipV'); $('clipR').textContent = `${clipMin(a)} ~ ${clipMin(z)}`; if (v) { v.pause(); v.currentTime = a; }
+});
 
 // ---------- 회원 가입 정보 ----------
 function joinHtml(m) {
