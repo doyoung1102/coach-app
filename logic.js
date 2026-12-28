@@ -85,7 +85,7 @@ export const isLocked = (l, today) => !!l.mid && l.status !== 'plan' && procDay(
 
 // ---------- 기록 (S.hist, 앱 안에서 지우지 않음) ----------
 export const ST_LABEL = { plan: '예정', ok: '진행', noshow: '노쇼·차감', miss: '회원 휴강', off: '휴강', del: '삭제' };
-export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청' };
+export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', hol: '공휴일 확인', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청' };
 export const kindOf = (from, to) => (HELD.includes(from) && !HELD.includes(to)) || (to === 'plan' && from !== 'plan') ? 'undo' : 'proc';
 export const KIND_LABEL = { proc: '처리', undo: '되돌림' };
 const whyOf = (st, why) => (st === 'miss' || st === 'off') && why ? why : undefined;

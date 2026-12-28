@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../logic.js';
-import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState, noteRef } from '../member-share.js';
+import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState, listAnswers, noteRef } from '../member-share.js';
 
 const S = () => ({
   coach: '김코치', venue: { name: '가상 테니스장' }, products: [], slots: [], groups: [], hist: [],
@@ -71,4 +71,21 @@ test('노트 번호: 켜졌을 때만 보내고, 고정해도 같고, 영상을 
   const k = get(true).notes[0].k; assert.match(k, /^n[0-9a-z]+$/); assert.equal(get(true).cmt, true); assert.equal(noteRef({ ...n, pin: true }), k);
   const { c, ...cut } = n; assert.notEqual(noteRef(cut), k); assert.equal(noteRef({ ...cut, k }), k);
   const seen = new Set(); for (let i = 0; i < 20000; i++) seen.add(noteRef({ d: '2026-12-23', t: 'x' + i })); assert.equal(seen.size, 20000);
+});
+
+test('공휴일: hol일 때만 물어본 레슨에 id와 h를 붙이고, 아니면 지금과 완전히 같음', () => {
+  const s = S(), m = s.members[0], base = JSON.stringify(buildView(s, m, opt)), l5 = s.lessons.find(l => l.id === 'l5'), l6 = s.lessons.find(l => l.id === 'l6');
+  l5.hq = { a: 'ask', d: l5.date, n: '성탄절', 비밀: 1 }; l6.hq = { a: 'go', d: '2020-01-01', n: '옮긴 레슨' };
+  assert.equal(JSON.stringify(buildView(s, m, opt)), base); assert.equal(JSON.stringify(buildView(s, m, { ...opt, hol: false })), base);
+  const v = buildView(s, m, { ...opt, hol: true }); assert.equal(v.hol, true);
+  assert.equal(v.next[0].id, 'l5'); assert.deepEqual(v.next[0].h, { a: 'ask', n: '성탄절' }); assert.ok(!('h' in v.next[1]) && !('id' in v.next[1]));
+  l5.hq.a = 'go'; assert.equal(buildView(s, m, { ...opt, hol: true }).next[0].h.a, 'go');
+  l5.hq.a = 'x'; assert.ok(!('h' in buildView(s, m, { ...opt, hol: true }).next[0]));
+});
+test('공휴일: pushViews가 hol을 전하고, 답 목록은 SQL 실행 전이면 NO_SQL', async () => {
+  const s = S(); let got; s.lessons.find(l => l.id === 'l5').hq = { a: 'ask', d: s.lessons.find(l => l.id === 'l5').date, n: '성탄절' };
+  const sb = { rpc: async (f, a) => { if (f === 'mv_push') got = a; return { data: f === 'mv_list' ? [{ mid: 'm1', notesFrom: '2026-12-01' }] : 1 }; } };
+  await pushViews(sb, s, 3, opt.today, false, false, true); assert.equal(got.p_items[0].data.hol, true); assert.equal(got.p_items[0].data.next[0].h.a, 'ask');
+  await pushViews(sb, s, 3, opt.today, true, true); assert.ok(!('hol' in got.p_items[0].data));
+  await assert.rejects(listAnswers({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), { code: 'NO_SQL' });
 });

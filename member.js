@@ -18,6 +18,7 @@ const store = {
 };
 let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
 let cms = null, cw = null;                         // cms: 노트 댓글(null이면 댓글 기능 없음), cw: 댓글 쓰는 중 { k, id }
+let ans = null, ansGen = 0, ansBusy = '', ansErr = {};   // ans: 공휴일 답(null이면 아직 못 받음), ansBusy: 답을 보내는 중인 레슨 id
 let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
 
 async function rpc(fn, args) {
@@ -57,7 +58,7 @@ function pinAsk() {
   gate('비밀번호를 넣어 주세요', '처음에 정하신 숫자 6자리예요. 잊으셨으면 코치님께 초기화를 부탁해 주세요.', `<form data-form="login">${pinBox('p1', '비밀번호', 'current-password')}${errBox}<button class="btn pri w">보기</button></form>`);
 }
 
-const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
+const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}${holSay(l)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
 const hasNote = n => !!n.t || /^https:\/\//.test(n.v || '') || (/^https:\/\//.test(n.c || '') && n.cx > today());   // 영상이 지워져 보여 줄 것이 없는 노트는 뺀다
 const noteCard = (n, extra = '') => `<div class="card"><div class="k"><span>${n.pin ? '<span class="pin">📌 고정한 노트</span>' : '레슨 노트'}</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}${extra}</div>`;
 function clipShow(b) {
@@ -110,6 +111,38 @@ async function cmDel(b) {
   const n = seq, c = cms?.find(x => x.id === b.dataset.id); if (!c) return; b.disabled = true;
   try { await rpc('mv_comment_del', { p_key: store.get(token), p_id: c.id }); if (n !== seq || !cms) return; cms = cms.filter(x => x.id !== c.id); if (cw?.k !== c.k) cmFill(c.k); else b.closest('.c1').remove(); }
   catch (x) { b.disabled = false; b.textContent = '연결하지 못했어요. 다시 누르기'; }
+}
+// ---------- 공휴일 레슨 여부 (docs/spec/holiday-ask.md) ----------
+// 회원의 답만으로는 일정이 바뀌지 않는다. 코치가 확정하면 h.a가 'go'가 되거나(진행) 레슨이 휴강으로 바뀐다
+const isAsk = l => !!(view.hol && l.h?.a === 'ask' && l.id);
+const holSay = l => !view.hol || !l.h ? '' : `<small class="hs">${l.h.a === 'go' ? '공휴일에도 레슨해요' : '공휴일이라 아직 확정 전이에요'}</small>`;
+const ansOf = l => (ans || []).find(a => a.lid === l.id && a.d === l.d && a.t === l.t)?.ans;
+function holHtml(l) {
+  const a = ansOf(l), bt = (v, s) => `<button class="btn pick" data-act="hol" data-id="${esc(l.id)}" data-v="${v}" aria-pressed="${a === v}" ${ansBusy ? 'disabled' : ''}>${a === v ? '✓ ' : ''}${s}</button>`;
+  const mine = a ? `"${a === 'go' ? '할게요' : '쉴게요'}"로 답하셨어요. ` : '';
+  const body = l.d <= today() ? `<p>${mine}오늘 레슨은 코치님께 직접 연락해 주세요.</p>`
+    : !ans ? '<p>고르신 답을 불러오지 못했어요. 잠시 뒤 화면을 다시 열어 주세요.</p>'
+    : `<div class="g2 eq">${bt('go', '할게요')}${bt('off', '쉴게요')}</div><p role="status">${a ? `${mine}코치님이 확인하면 확정돼요. 그 전에는 바꿀 수 있어요.` : '쉬셔도 남은 횟수는 줄지 않아요.'}</p><div class="err" role="alert">${ansErr[l.id] || ''}</div>`;
+  return `<b>${esc(l.h.n || '공휴일')}(${+l.d.slice(5, 7)}/${+l.d.slice(8, 10)}) 레슨, 하시나요?</b><p class="k">${long(l.d)} ${esc(l.t)}</p>${body}`;
+}
+const holCard = l => `<div class="card hol" data-id="${esc(l.id)}">${holHtml(l)}</div>`;
+function holFill() { for (const el of app.querySelectorAll('.hol')) { const l = (view?.next || []).find(x => x.id === el.dataset.id); if (l && isAsk(l)) el.innerHTML = holHtml(l); } }   // 카드만 다시 그린다 (보던 영상은 그대로)
+async function loadAns() {
+  const n = seq, g = ansGen, key = store.get(token); if (!key || !view?.hol) { ans = null; return; }
+  try { const r = await rpc('mv_answers', { p_key: key }); if (n === seq && g === ansGen) { ans = Array.isArray(r) ? r : null; ansErr = {}; } } catch (e) { }   // 그사이 답을 골랐으면 늦게 온 목록은 버린다
+}
+async function holSend(b) {
+  const id = b.dataset.id, v = b.dataset.v, l = (view?.next || []).find(x => x.id === id), n = seq; if (!l || ansBusy || !ans || ansOf(l) === v) return;
+  ansBusy = id; ansErr = {}; ansGen++; holFill(); let st = 'net';
+  try { st = (await rpc('mv_answer', { p_key: store.get(token), p_lid: id, p_ans: v }))?.st; } catch (e) { }
+  if (n !== seq) return; ansGen++;
+  if (st === 'net') { await loadAns(); if (n !== seq) return; if (ansOf(l) === v) st = 'ok'; }   // 응답만 못 받고 저장은 된 경우
+  ansBusy = '';
+  if (st === 'bad') return boot();
+  if (st === 'ok') ans = [...(ans || []).filter(a => !(a.lid === id && a.d === l.d && a.t === l.t)), { lid: id, d: l.d, t: l.t, ans: v }];
+  else if (ans) ansErr[id] = st === 'net' ? '연결하지 못했어요. 다시 눌러 주세요.' : st === 'late' ? '오늘 레슨은 코치님께 직접 연락해 주세요.' : st === 'gone' ? '그사이 코치님이 확정했거나 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.' : '답을 남기지 못했어요. 다시 눌러 주세요.';
+  holFill();
+  if (st === 'gone' && tab === 'home') { msg = '그사이 코치님이 확정했거나 일정이 바뀌었어요. 지금 일정을 확인해 주세요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }   // 새 일정을 받으면 맨 위에 안내가 보이고, 못 받으면 카드의 안내가 남는다
 }
 // ---------- 바탕화면에 추가 ----------
 // 안드로이드: member.webmanifest를 붙이면 크롬이 추가 창(beforeinstallprompt)을 열게 해 준다. 앱은 # 없이 열리고 이 기기에 남은 마지막 링크(LAST)를 쓴다.
@@ -210,7 +243,8 @@ function draw() {
   const H = {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
-      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
+      ${next.filter(isAsk).map(holCard).join('')}
+      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${holSay(next[0])}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
       ${cmHome()}${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
@@ -228,12 +262,12 @@ function draw() {
 // ---------- 흐름 ----------
 async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms()]); if (n === seq && view && !form && !cw) draw(); return; }
+  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns()]); if (n === seq && view && !form && !cw) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
-  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; form = null; cw = null; msg = ''; tab = 'home';
+  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; form = null; cw = null; msg = ''; tab = 'home';
   if (!token) return G.none();
   if (!location.hash) history.replaceState(null, '', '#' + token);   // 아이폰 홈 화면과 '다른 브라우저로 열기'는 이 주소를 그대로 쓴다
   try {
@@ -280,6 +314,7 @@ document.addEventListener('click', async e => {
   else if (b.dataset.act === 'cmOpen') { const p = cw?.k; cw = { k: b.dataset.k, id: newId() }; if (p) cmFill(p); cmFill(cw.k); document.getElementById('cmT')?.focus(); }
   else if (b.dataset.act === 'cmClose') { const k = cw?.k; cw = null; if (k) cmFill(k); }
   else if (b.dataset.act === 'cmDel') cmDel(b);
+  else if (b.dataset.act === 'hol') holSend(b);
   else if (b.dataset.act === 'instGo') instGo();
   else if (b.dataset.act === 'instOut') location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
   else if (b.dataset.act === 'instLater') { instSet(true); instHelp = false; draw(); }

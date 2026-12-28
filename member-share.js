@@ -22,15 +22,17 @@ export function noteRef(n) {
 // notesFrom: 이날부터 쓴 노트만, today: 'YYYY-MM-DD'
 // cmt: 노트 댓글을 받는지 (req와 같은 방식. true면 노트마다 번호 k를 함께 보냄)
 // req: 변경 신청을 받는지 (서버 준비가 됐고 코치 앱에 승인 화면이 있을 때만 true → 회원 화면에 신청 버튼이 보임)
-export function buildView(S, m, { notesFrom, today, req, cmt }) {
+// hol: 공휴일에 레슨할지 물어보는지 (서버 준비가 됐을 때만 true → 코치가 물어보거나 확정한 레슨에 h를 붙인다, docs/spec/holiday-ask.md)
+const holOf = l => l.hq && l.hq.d === l.date && ['ask', 'go'].includes(l.hq.a) ? { a: l.hq.a, n: String(l.hq.n || '') } : null;   // 레슨을 옮기면 무시
+export function buildView(S, m, { notesFrom, today, req, cmt, hol }) {
   if (!m || isEnd(m)) return null;
   const mine = S.lessons.filter(l => l.mid === m.id);
   const total = +m.total || 0, left = leftOf(S, m);
   return {
-    v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
+    v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), ...(hol ? { hol: true } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
     total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12)
-      .map(l => ({ ...(req ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup' })),
+      .map(l => { const h = hol ? holOf(l) : null; return { ...(req || h ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup', ...(h ? { h } : {}) }; }),
     past: mine.filter(l => l.status !== 'plan' && inCur(m, l)).sort(asc).reverse().slice(0, 60)
       .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup' })),
     notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).filter((n, i, a) => i >= a.length - 30 || pinned(n, today)).reverse()
@@ -39,9 +41,9 @@ export function buildView(S, m, { notesFrom, today, req, cmt }) {
 }
 
 // 링크를 만든 회원들 것만 (links: listLinks 결과). 삭제한 회원은 빼면 서버가 줄을 지운다
-export const buildItems = (S, links, today, req, cmt) => links.flatMap(k => {
+export const buildItems = (S, links, today, req, cmt, hol) => links.flatMap(k => {
   const m = S.members.find(x => x.id === k.mid);
-  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today, req, cmt }) }] : [];
+  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today, req, cmt, hol }) }] : [];
 });
 
 // ---------- 서버 호출 (sb: 로그인한 supabase 클라이언트) ----------
@@ -60,10 +62,10 @@ export const inviteText = (S, m, url) => `${m.name}님, 남은 레슨과 다음 
 
 // 저장(save_coach_state)이 성공한 직후에만 부른다. snap: 방금 저장한 내용, version: 그때 받은 버전
 // 돌려주는 값: 바뀐 회원 수, -1(그사이 버전이 바뀜 → 다음 저장 때 다시)
-export async function pushViews(sb, snap, version, today, req, cmt) {
+export async function pushViews(sb, snap, version, today, req, cmt, hol) {
   const links = await listLinks(sb);
   if (!links.length) return 0;
-  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt) });
+  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol) });
 }
 
 // ---------- 레슨 변경 신청 (supabase-member-request.sql) ----------
@@ -87,3 +89,7 @@ export const listComments = sb => rpc(sb, 'mv_cmt_list');
 export const addComment = (sb, mid, id, k, text) => rpc(sb, 'mv_cmt_add', { p_mid: mid, p_id: id, p_k: k, p_body: text });
 export const delComment = (sb, id) => rpc(sb, 'mv_cmt_del', { p_id: id });            // 코치 글만. true면 지움
 export const seenComments = (sb, ids) => rpc(sb, 'mv_cmt_seen', { p_ids: ids });     // 화면에 보여 준 것만
+
+// ---------- 공휴일 레슨 여부 (supabase-member-holiday.sql) ----------
+// [{ mid, lid, d, t, ans: 'go'할게요|'off'쉴게요, at }] 오늘 이후 레슨만. 레슨의 날짜·시각이 d, t와 같을 때만 그 레슨의 답이다
+export const listAnswers = sb => rpc(sb, 'mv_ans_list');

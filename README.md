@@ -20,7 +20,7 @@
 ### 1-2. 폰·PC 동기화 덮어쓰기 방지 (2단계, 한 번만)
 1. 먼저 폰과 PC **각각**에서 더보기 → "백업 파일 받기", Supabase Table Editor에서 `coach_state`를 CSV로 내보내기
 2. SQL Editor에 `supabase-sync.sql` 내용을 전부 붙여넣고 **Run** (여러 번 실행해도 안전해요. 처음 설치라면 `supabase.sql`에 이미 들어 있어요)
-3. 새 앱을 올린 뒤 폰·PC에서 앱을 다시 열고, 더보기 → 계정 관리에 "앱 coach-v24 · 서버 버전 확인: 켜짐"이 보이는지 확인
+3. 새 앱을 올린 뒤 폰·PC에서 앱을 다시 열고, 더보기 → 계정 관리에 "앱 coach-v25 · 서버 버전 확인: 켜짐"이 보이는지 확인
    - SQL 실행 직후 아직 옛 앱인 기기는 "저장 실패(다시 시도)"가 떠요. 정상이며 기기에는 저장돼 있다가 새 앱에서 합쳐져요.
 
 ### 1-3. 비밀번호 재설정 메일이 앱으로 돌아오게 (한 번만)
@@ -67,6 +67,13 @@
    - 댓글은 그 회원과 코치만 봐요. 초대 링크를 끊으면 댓글도 지워져요. 댓글은 백업 파일에 들어가지 않아요.
    - 실행 전에는 댓글이 안 보이고 나머지는 전과 똑같아요.
 
+### 1-10. 공휴일 레슨 물어보기 켜기 (한 번만, 1-7 다음에)
+1. 폰과 PC에서 더보기 → 데이터 · 백업 → "백업 파일 받기"
+2. SQL Editor에 `supabase-member-holiday.sql` 내용을 전부 붙여넣고 **Run** → "공휴일 확인 준비 끝"이 보이면 끝 (여러 번 실행해도 안전해요)
+3. 공휴일 7일 전부터 오늘 화면에 확인 버튼이 보여요. "회원 화면으로 물어보기"를 누르면 회원 화면에 "할게요 / 쉴게요"가 보여요.
+   - 코치가 확정해야 일정이 바뀌고, 쉬어도 남은 횟수는 줄지 않아요.
+   - 실행 전에는 코치 앱에서 진행·휴강만 정할 수 있어요. 공휴일 날짜는 `holiday.js`에 해마다 추가해요.
+
 ### 2. 이메일 인증 끄기 (혼자 쓰니까 간단하게)
 1. 왼쪽 메뉴 **Authentication → Sign In / Providers → Email**
 2. **Confirm email** 끄기 → Save
@@ -76,7 +83,7 @@
 2. 이름: `coach-app`, **Public** 선택 → Create repository
 3. "uploading an existing file" 링크 클릭
 4. 이 폴더의 파일을 전부 끌어다 놓기
-   - index.html, app.js, logic.js, sync.js, account.js, member-share.js, clip.js, member.html, member.js, config.js, sw.js, manifest.webmanifest, member.webmanifest, icon-192.png, icon-512.png, supabase.sql, supabase-sync.sql, supabase-member.sql, supabase-member-request.sql, supabase-clip.sql, supabase-member-comment.sql, README.md
+   - index.html, app.js, logic.js, sync.js, account.js, member-share.js, clip.js, holiday.js, member.html, member.js, config.js, sw.js, manifest.webmanifest, member.webmanifest, icon-192.png, icon-512.png, supabase.sql, supabase-sync.sql, supabase-member.sql, supabase-member-request.sql, supabase-clip.sql, supabase-member-comment.sql, supabase-member-holiday.sql, README.md
    - **coach-seed.json(회원 데이터)은 절대 올리지 마세요**
 5. 아래 **Commit changes**
 6. 저장소 **Settings → Pages** → Source: **Deploy from a branch**, Branch: **main / (root)** → Save

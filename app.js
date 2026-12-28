@@ -6,11 +6,12 @@ import * as SYNC from './sync.js';
 import * as ACC from './account.js';
 import * as MV from './member-share.js';
 import * as CLIP from './clip.js';
+import * as HOL from './holiday.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const REASONS_MEMBER = ['사정', '부상', '독감', '여행', '출장', '기타'];
-const REASONS_OFF = ['우천', '눈', '한파', '코치사정', '코트보수', '휴가'];
+const REASONS_OFF = ['우천', '눈', '한파', '코치사정', '코트보수', '휴가', '공휴일'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const won = n => Math.round(+n || 0).toLocaleString('ko-KR') + '원';
@@ -150,6 +151,7 @@ let cmts = [], cmtOn = false, cmtAt = 0, cmtNoAt = 0, cmtGen = 0;   // 노트 �
 const cmtDraft = new Map();                      // '회원|노트 번호' → { id, t, busy }. 쓰던 글. id는 쓰기 시작할 때 정해 실패해서 다시 보내도 같다
 const cmtNew = new Set(), cmtSent = new Set();   // 지금 창에서 "새 댓글"로 보일 것 / 본 것으로 보내는 중인 것
 let cmtShown = '';
+let anss = [], ansOn = false, ansAt = 0, ansNoAt = 0, ansGen = 0, ansShown = '';   // 공휴일 레슨 답: 받은 목록, 서버가 준비됐는지
 const reqMine = new Set();                       // 이 기기에서 승인했는데 서버 응답을 못 받은 신청
 let askDone = null;
 function ask(lines, { okLabel = '그래도 처리', fixLabel = '', title = '한 번 더 확인해 주세요' } = {}) {
@@ -171,7 +173,7 @@ const PCQ = matchMedia('(min-width:1024px)');
 const isPC = () => PCQ.matches;
 PCQ.addEventListener('change', () => render());
 const ico = p => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
-const IC = { msg: ico('<path d="M4 5h16v11H10l-5 4v-4H4z"/>'), l: ico('<path d="M15 5l-7 7 7 7"/>'), r: ico('<path d="M9 5l7 7-7 7"/>'), d: ico('<path d="M5 9l7 7 7-7"/>'), u: ico('<path d="M5 15l7-7 7 7"/>'), s: ico('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'), eye: ico('<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>') };
+const IC = { cal: ico('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>'), msg: ico('<path d="M4 5h16v11H10l-5 4v-4H4z"/>'), l: ico('<path d="M15 5l-7 7 7 7"/>'), r: ico('<path d="M9 5l7 7-7 7"/>'), d: ico('<path d="M5 9l7 7 7-7"/>'), u: ico('<path d="M5 15l7-7 7 7"/>'), s: ico('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'), eye: ico('<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>') };
 const LOGO = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="27" r="16" fill="#DDF04A"/><path d="M17 38L50 80L83 38" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const dayK = s => `${+s.slice(5, 7)}월 ${+s.slice(8)}일`;
 let showDone = false, skipLogin = false, moreView = null, quickAt = 0;
@@ -259,11 +261,11 @@ function todayHtml() {
   const sum = !ls.length ? '레슨이 없어요' : plan.length ? `${plan.length}건 남았어요` : `${ls.length}건 모두 끝났어요`;
   const head = `<div class="hd"><div class="tt"><h1>${dayK(curDate)} ${isT || pc ? DAYS[wdOf(curDate)] + '요일' : `(${DAYS[wdOf(curDate)]})`}</h1><span>${sum}</span></div><button class="ib" data-day="-1" aria-label="이전 날">${IC.l}</button><button class="ib" data-day="1" aria-label="다음 날">${IC.r}</button>${isT ? '' : '<button class="btn" data-day="0">오늘</button>'}
   <span class="sp pc">${ls.length ? `${ls.length}건 중 ${fin.length}건 끝났어요` : ''}</span>${pc ? `${plan.length ? '<button class="btn" data-act="rainMenu">날씨 휴강</button>' : ''}<button class="btn pri" data-act="addLesson">레슨 추가</button>` : ''}</div>`;
-  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${cmtBar()}${careHtml()}${earnCardHtml()}</div></div>`;
+  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${cmtBar()}${holBar()}${careHtml()}${earnCardHtml()}</div></div>`;
   const open = showDone || !plan.length, rest = plan.slice(1);
   const foldB = plan.length && fin.length ? `<button class="fold1" data-x="done" aria-expanded="${open}"><span>끝난 레슨 ${fin.length}건 ${open ? '접기' : '보기'}</span>${open ? IC.u : IC.d}</button>` : '';
   const list = rest.length || fin.length ? `<div class="list">${rest.map(l => lessonRow(l, true)).join('')}${foldB}${open ? fin.map(l => lessonRow(l, true)).join('') : ''}</div>` : !ls.length ? '<div class="empty">이날은 레슨이 없어요.</div>' : '';
-  return head + (nx ? nextHtml(nx) : '') + reqBar() + cmtBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
+  return head + (nx ? nextHtml(nx) : '') + reqBar() + cmtBar() + holBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
     (plan.length ? `<div class="row"><button class="btn grow" data-act="allOk">남은 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨 휴강</button></div>` : '') +
     `<div class="care"><button data-filter="renew">재등록 <b>${c.renew}</b></button><button data-filter="makeup">보강 <b>${c.makeup}</b></button><button data-filter="due">미결제 <b>${c.due}</b></button></div>
   <button class="btn w" data-act="addLesson" style="margin-bottom:12px">레슨 추가 (보강·원포인트)</button>${isT ? earnSlimHtml() : ''}`;
@@ -341,7 +343,7 @@ function settle(k) {
   const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
   return { d, pays, tot, held, mins, est: P.mode === 'rate' ? tot * (+P.rate || 0) / 100 : mins / 60 * (+P.hourly || 0), how: P.mode === 'rate' ? `비율제 ${+P.rate || 0}%` : `시급제 ${won(P.hourly)}` };
 }
-const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + '<h2>오늘의 명언</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
+const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + hdayHtml() + '<h2>오늘의 명언</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
 function moreHtml() {
   if (MORE[moreView]) return `<div class="nar"><div class="hd"><button class="ib" data-x="more" data-v="" aria-label="더보기로 돌아가기">${IC.l}</button><div class="tt"><h1>${MORE[moreView][0]}</h1></div></div>${MORE[moreView][1]()}</div>`;
   const s = settle(0), p0 = S.products[0];
@@ -504,6 +506,7 @@ function msgText(kind, m, l) {
   return {
     remind: `${nm}님, ${when} 레슨 잊지 마세요 🎾 (남은 ${m ? leftOf(m) : '-'}회)`,
     rain: `${nm}님, ${when} 레슨은 날씨로 휴강하고 보강으로 진행할게요. 편하신 날짜 알려주세요!`,
+    hol: `${nm}님, ${when} 레슨은 공휴일이라 쉬어 갈게요. 횟수는 줄지 않아요. 보강을 원하시면 편하신 날짜 알려주세요!`,
     makeup: `${nm}님, 지난번 빠진 레슨 보강 일정 잡아드리려고요. 가능하신 날짜·시간 알려주세요 🙂`,
     noshow: `${nm}님, ${when} 레슨은 회사 시스템상 당일취소가 어려워서 차감되었습니다!`,
     renew: `${nm}님 안녕하세요, ${c}입니다 🎾 이번 등록분이 ${m ? leftOf(m) : '-'}회 남았어요. 다음 달도 같은 시간으로 이어가실지 알려주세요!`
@@ -620,7 +623,7 @@ document.addEventListener('click', async e => {
       unlockedId = null; save(); closeSheet(); render();
       return toast('레슨을 지웠어요', () => { L.undeleteLesson(S, lid, i); if (sk) sk.skip = (sk.skip || []).filter(x => !skD.includes(x)); save(); render(); }, null, `${labelOf(lid)} ${md(lid.date)} 레슨 삭제 취소 (레슨 다시 살림)`);
     }
-    case 'msgFor': { const m = mem(lid.mid); return showText('메시지', msgText(lid.status === 'off' ? 'rain' : lid.status === 'miss' ? 'makeup' : lid.status === 'noshow' ? 'noshow' : 'remind', m, lid)); }
+    case 'msgFor': { const m = mem(lid.mid); return showText('메시지', msgText(lid.status === 'off' ? (lid.why === '공휴일' ? 'hol' : 'rain') : lid.status === 'miss' ? 'makeup' : lid.status === 'noshow' ? 'noshow' : 'remind', m, lid)); }
     case 'addMember': return openMember(null);
     case 'saveMember': {
       const name = $('fName').value.trim(); if (!name) return $('fName').focus();
@@ -700,6 +703,19 @@ document.addEventListener('click', async e => {
     case 'clipPlay': return clipPlay();
     case 'clipShow': return clipShow(b);
     case 'clipDel': return clipDel(d.id, d.p);
+    case 'holOpen': openSheet('공휴일 레슨 확인', `<div id="holList">${holListHtml()}</div>`); mvLoad(); return ansLoad(true);
+    case 'holGo': case 'holOff': case 'holAsk': case 'holFix': return holDo(d.act, d.d, d.id);
+    case 'holMsg': return showText('카톡으로 보낼 문구', holMsg(d.d));
+    case 'hdAdd': {
+      const day = $('hdD').value, n = $('hdN').value.trim() || '쉬는 날'; if (!day || day < todayNow()) return toast('오늘이나 그 뒤 날짜를 골라 주세요');
+      S.hdays = [...(S.hdays || []).filter(h => h.d !== day), { d: day, n: n.slice(0, 20) }].sort((a, b) => a.d < b.d ? -1 : 1); save(); render(); return toast('쉬는 날을 추가했어요');
+    }
+    case 'hdDel': {
+      const ep = EP.take(), ls = () => HOL.LIST[d.d] ? [] : S.lessons.filter(l => l.date === d.d && HOL.markOf(l)), n = ls().filter(l => l.status === 'plan' && HOL.markOf(l) === 'ask').length;
+      if (n && (await ask([`이날 레슨을 물어본 회원이 ${n}명 있어요. 지우면 회원 화면의 질문도 사라지고 레슨은 예정대로 남아요.`], { okLabel: '쉬는 날 지우기', title: '쉬는 날 지우기' }) !== 'ok' || !EP.ok(ep))) return;
+      for (const l of ls()) delete l.hq;           // 코치 앱에서 안 보이는 질문이 회원 화면에 남지 않게
+      S.hdays = (S.hdays || []).filter(h => h.d !== d.d); save(); render(); return toast('쉬는 날을 지웠어요');
+    }
     case 'cmtOpen': cmtNew.clear(); openSheet('새 댓글', `<div id="cmtList">${cmtListHtml()}</div>`); cmtWatch(); return cmtLoad(true);
     case 'cmtGo': return cmtGo(d.id, d.k);
     case 'cmtWrite': cmtEdit(d.id, d.k); noteFill(true); return $('cmt-' + d.k)?.querySelector('textarea')?.focus();
@@ -807,7 +823,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v24';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v25';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -936,6 +952,7 @@ function setUser(u) {
     mvSrc = null; mvLinks = null; mvErr = ''; mvDue = true; mvNoAt = 0; mvAt = 0; mvBusy = false;
     reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear();
     cmts = []; cmtOn = false; cmtAt = 0; cmtNoAt = 0; cmtGen++; cmtDraft.clear(); cmtNew.clear(); cmtSent.clear();
+    anss = []; ansOn = false; ansAt = 0; ansNoAt = 0; ansGen++;
   }
 }
 // 계정이 바뀌면 그 계정의 기기 데이터·동기화 정보·보관본으로 바꾼다 (앞 계정 데이터는 그 계정 키에 그대로 남음)
@@ -1108,7 +1125,7 @@ async function cloudPull(force) {
     if (error) throw error;
     pulledOK = true;
     await handleRow(row, ep);
-    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
+    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad(), ansLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
     return EP.ok(ep);
   })();
   pulling = me;
@@ -1830,7 +1847,7 @@ const mvReady = () => !!(sb && user) && acc().mode !== 'basic';
 async function mvPush() {
   if (!mvReady() || !mvSrc || Date.now() - mvNoAt < 600000) return null;
   const ep = EP.take(), src = mvSrc; mvDue = false;
-  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
+  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn, ansOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
   catch (e) { if (!EP.ok(ep)) return null; mvDue = true; if (e.code === 'NO_SQL') mvNoAt = Date.now(); else console.info('member view push failed', e.code || ''); return null; }
 }
 // ---------- 레슨 변경 신청 (docs/spec/member-request-handoff.md) ----------
@@ -1930,7 +1947,7 @@ function reqApply(r, pick) {                       // 기다리는 동안 S가 �
     save(); render();
   }, null, `${name} 시간 변경 취소. ${tell}`);
 }
-setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); }, 120000);
+setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); if (ansOn) ansLoad(); }, 120000);
 async function mvLoad(force) {
   if (!mvReady() || (!force && mvLinks && Date.now() - mvAt < 2000)) return;
   const ep = EP.take();
@@ -1939,6 +1956,7 @@ async function mvLoad(force) {
   mvFill();
 }
 function mvFill() {
+  if ($('holList')) holFill();                     // 링크를 받아 온 뒤에야 물어볼 수 있는 회원인지 안다
   const el = $('mbView'), m = el && mem(el.dataset.mid); if (!m) return;
   el.innerHTML = mvCard(m); if ($('mbNote')) $('mbNote').textContent = mvNote(m);
   noteFill();                                      // 링크를 받아 온 뒤에야 회원에게 보이는 노트인지 안다
@@ -2053,6 +2071,71 @@ async function clipSave(mid, t, v) {
   toast('노트와 영상을 저장했어요');
 }
 const clipBtn = c => `<div class="cv"><button class="btn w" data-act="clipShow" data-u="${esc(c)}">영상 보기</button></div>`;
+// ---------- 공휴일 레슨 확인 (holiday.js, docs/spec/holiday-ask.md) ----------
+// 회원은 답만 남긴다. 확정은 코치가 하고, 그때만 레슨이 바뀐다. 쉬면 휴강(차감 없음, 기록 via 'hol')
+async function ansLoad(force) {
+  if (!mvReady() || !MV.listAnswers || Date.now() - ansNoAt < 600000 || (!force && Date.now() - ansAt < 5000)) return false;
+  const ep = EP.take(), g = ++ansGen; ansAt = Date.now();
+  try {
+    const x = await MV.listAnswers(sb); if (!EP.ok(ep) || g !== ansGen) return false;
+    anss = x || []; if (!ansOn) { ansOn = true; mvDue = true; }   // 처음 성공: 물어볼 레슨이 회원 화면에 보이게 한 번 더 올림
+  } catch (e) { if (!EP.ok(ep)) return false; if (e.code === 'NO_SQL') { ansNoAt = Date.now(); ansOn = false; anss = []; } if (g === ansGen) holFill(); return false; }
+  holFill(); return true;
+}
+function holDays() { return HOL.days(S, todayNow(), anss, shown); }
+const holAsk = (l, st) => ansOn && st === 'new' && l.mid && l.date > todayNow() && !!mvLinkOf(l.mid);   // 회원 화면으로 물어볼 수 있는 레슨
+function holBar() {
+  const ds = holDays().map(x => ({ ...x, ls: x.ls.filter(y => y.st !== 'go') })).filter(x => x.ls.length); if (!ds.length) return '';
+  const all = ds.flatMap(x => x.ls), ans = all.filter(x => ['yes', 'no', 'flip'].includes(x.st)).length, nw = all.filter(x => x.st === 'new').length;
+  const sub = [ans ? `답이 온 레슨 ${ans}건` : '', nw ? `정할 레슨 ${nw}건` : '', all.length - ans - nw ? `답 기다리는 중 ${all.length - ans - nw}건` : ''].filter(Boolean).join(' · ');
+  return `<button class="cmbar hol${ans || nw ? '' : ' wait'}" id="holBar" data-act="holOpen">${IC.cal}<span><b>${esc(ds[0].n)} ${md(ds[0].d)}${ds.length > 1 ? ` 외 ${ds.length - 1}일` : ''} 레슨 확인</b><small>${sub}</small></span>${IC.r}</button>`;
+}
+function holFill() {
+  const el = $('holList'), n = holDays().flatMap(x => x.ls.map(y => y.l.id + y.st)).join();
+  if (el && $('sheet').classList.contains('open')) el.innerHTML = holListHtml();
+  if (n !== ansShown) { ansShown = n; if (tab === 'today' && user) render(); }
+}
+function holListHtml() {
+  const ds = holDays(); if (!ds.length) return '<div class="empty">일주일 안에 확인할 공휴일 레슨이 없어요.</div>';
+  const T = { new: '아직 안 정했어요', ask: '답을 기다리는 중', yes: '회원님 답: 할게요', no: '회원님 답: 쉴게요', go: '진행하기로 했어요', flip: '진행하기로 한 뒤 회원님이 "쉴게요"로 바꿨어요' };
+  return `<p class="meta">휴강해도 남은 횟수는 줄지 않아요. 물어본 레슨은 코치님이 확정해야 바뀌어요.</p>` + ds.map(({ d, n, ls }) => {
+    const nw = ls.filter(x => x.st === 'new'), fx = ls.filter(x => ['yes', 'no', 'flip'].includes(x.st)), can = ls.filter(x => holAsk(x.l, x.st)), wt = ls.some(x => x.st === 'ask'), B = (a, x, c = '') => `<button class="btn ${c}" data-act="${a}" data-d="${d}">${x}</button>`;
+    const rows = ls.map(({ l, st }) => `<div class="hl"><div><b>${esc(l.time)} ${esc(labelOf(l))}</b><small class="${['yes', 'no', 'flip'].includes(st) ? 'an' : ''}">${T[st]}${st === 'new' && ansOn && mvLinks && !holAsk(l, st) ? ` · ${l.date <= todayNow() ? '당일이라' : l.mid ? '회원 화면이 없어' : '반 레슨이라'} 직접 물어봐 주세요` : ''}</small></div>${st === 'go' ? '' : `<button class="btn" data-act="holGo" data-id="${esc(l.id)}" aria-label="${esc(labelOf(l))} 진행">진행</button>`}<button class="btn" data-act="holOff" data-id="${esc(l.id)}" aria-label="${esc(labelOf(l))} 휴강">휴강</button></div>`).join('');
+    return `<div class="card"><h2 style="margin-bottom:4px">${esc(n)} <small>${dayK(d)} (${DAYS[wdOf(d)]})</small></h2>${rows}
+    ${fx.length ? B('holFix', `답대로 확정 (진행 ${fx.filter(x => x.st === 'yes').length} · 휴강 ${fx.filter(x => x.st !== 'yes').length})`, 'pri w') : ''}
+    ${can.length ? B('holAsk', `회원 화면으로 물어보기 (${can.length}명)`, fx.length ? 'w' : 'pri w') : ''}${nw.length > 1 ? `<div class="g2">${B('holGo', '안 정한 레슨 진행')}${B('holOff', '안 정한 레슨 휴강')}</div>` : ''}${wt || (nw.length && !can.length) ? B('holMsg', '카톡으로 보낼 문구', 'w') : ''}</div>`;
+  }).join('');
+}
+function holMsg(d) {
+  const asked = holDays().find(x => x.d === d)?.ls.some(x => x.st === 'ask');
+  return `안녕하세요, ${S.coach || '코치'}입니다 🎾\n${md(d)}(${DAYS[wdOf(d)]})은 ${HOL.nameOf(S, d)}이에요. 이날 레슨을 그대로 하실지 여쭤봐요.\n${asked ? '회원 화면에서 "할게요" 또는 "쉴게요"를 골라 주세요.' : '"할게요" 또는 "쉴게요"로 답장 부탁드려요.'} 쉬셔도 레슨 횟수는 줄지 않아요.`;
+}
+// id가 있으면 그 레슨만, 없으면 그날 해당하는 레슨 모두
+let holBusy = false;
+async function holDo(act, day, id) {
+  if (holBusy) return;
+  const pick = () => holDays().flatMap(x => x.ls).filter(x => id ? x.l.id === id : x.l.date === day), sig = () => pick().map(y => y.l.id + y.st).join();
+  // 물어본 레슨은 정하기 직전에 답을 다시 받는다(줄마다 있는 버튼도). 그사이 답이 바뀌었으면 멈추고 새 답을 보여 준다
+  if (act === 'holFix' || (id && pick().some(x => { const a = HOL.markOf(x.l); return a === 'ask' || (a === 'go' && ansOn); }))) {
+    const ep = EP.take(), was = sig(); holBusy = true; const got = await ansLoad(true); holBusy = false; if (!EP.ok(ep)) return;
+    if (!got) return toast('답을 확인하지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요');
+    if (sig() !== was) return toast('그사이 바뀐 답이 있어요. 확인하고 다시 눌러 주세요');
+  }
+  const at = pick(), by = (...st) => at.filter(y => st.includes(y.st));
+  if (!at.length) { holFill(); return toast('그사이 바뀐 레슨이에요. 목록을 다시 확인해 주세요'); }
+  const ask1 = act === 'holAsk' ? at.filter(y => holAsk(y.l, y.st)) : [], go = act === 'holFix' ? by('yes') : act === 'holGo' ? (id ? at : by('new')) : [], off = act === 'holFix' ? by('no', 'flip') : act === 'holOff' ? (id ? at : by('new')) : [];
+  const ch = [...ask1.map(y => [y, 'ask']), ...go.map(y => [y, 'go'])].map(([{ l, st }, a]) => { const old = l.hq; l.hq = { a, d: l.date, n: HOL.nameOf(S, l.date), ...(a === 'go' && (st === 'no' || st === 'flip') ? { r: 'off' } : {}) }; return [l, old]; });   // r: "쉴게요"를 보고도 진행으로 정함
+  const done = off.map(({ l }) => [l, setStatus(l, 'off', '공휴일', 'hol')]).filter(([, r]) => r); if (!ch.length && !done.length) return;
+  save(); render(); holFill();
+  toast(ask1.length ? `${ask1.length}명의 회원 화면에 물어봤어요` : go.length && done.length ? `진행 ${go.length}건 · 휴강 ${done.length}건으로 확정했어요` : go.length ? `${go.length}건 진행하기로 했어요` : `${done.length}건 휴강했어요. 횟수는 줄지 않아요`,
+    () => { for (const [l, r] of done.slice().reverse()) L.undoProcess(S, l, r); for (const [l, o] of ch) if (o) l.hq = o; else delete l.hq; save(); render(); holFill(); }, null, '공휴일 결정 취소');
+}
+function hdayHtml() {
+  const a = (S.hdays || []).filter(h => h.d >= todayNow()), nx = Object.entries(HOL.LIST).filter(([d]) => d >= todayNow()).slice(0, 4);
+  return `<div class="card"><h2>쉬는 날</h2><p class="meta">공휴일 7일 전부터 오늘 화면에서 레슨을 할지 확인해요. 다가오는 공휴일: ${nx.map(([d, n]) => `${md(d)} ${n}`).join(', ')}</p>
+  ${a.map(h => `<div class="hl"><div><b>${md(h.d)} (${DAYS[wdOf(h.d)]}) ${esc(h.n)}</b></div><button class="btn" data-act="hdDel" data-d="${esc(h.d)}">지우기</button></div>`).join('')}
+  <div class="g2"><div><label for="hdD">임시공휴일·쉬는 날</label><input id="hdD" type="date" min="${todayNow()}"></div><div><label for="hdN">이름</label><input id="hdN" maxlength="20" placeholder="예: 코트 공사"></div></div><button class="btn w" style="margin-top:8px" data-act="hdAdd">쉬는 날 추가</button></div>`;
+}
 // ---------- 노트 댓글 (docs/spec/member-comment-handoff.md) ----------
 // 댓글은 서버에만 있다(coach_state에 넣지 않음). 노트와는 번호(MV.noteRef)로 짝을 맞춘다. 내용·이름을 console에 찍지 않는다
 async function cmtLoad(force) {
