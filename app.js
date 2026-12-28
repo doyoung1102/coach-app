@@ -7,6 +7,7 @@ import * as ACC from './account.js';
 import * as MV from './member-share.js';
 import * as CLIP from './clip.js';
 import * as HOL from './holiday.js';
+import * as AG from './again.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -261,11 +262,11 @@ function todayHtml() {
   const sum = !ls.length ? '레슨이 없어요' : plan.length ? `${plan.length}건 남았어요` : `${ls.length}건 모두 끝났어요`;
   const head = `<div class="hd"><div class="tt"><h1>${dayK(curDate)} ${isT || pc ? DAYS[wdOf(curDate)] + '요일' : `(${DAYS[wdOf(curDate)]})`}</h1><span>${sum}</span></div><button class="ib" data-day="-1" aria-label="이전 날">${IC.l}</button><button class="ib" data-day="1" aria-label="다음 날">${IC.r}</button>${isT ? '' : '<button class="btn" data-day="0">오늘</button>'}
   <span class="sp pc">${ls.length ? `${ls.length}건 중 ${fin.length}건 끝났어요` : ''}</span>${pc ? `${plan.length ? '<button class="btn" data-act="rainMenu">날씨 휴강</button>' : ''}<button class="btn pri" data-act="addLesson">레슨 추가</button>` : ''}</div>`;
-  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${cmtBar()}${holBar()}${careHtml()}${earnCardHtml()}</div></div>`;
+  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${cmtBar()}${holBar()}${agBar()}${careHtml()}${earnCardHtml()}</div></div>`;
   const open = showDone || !plan.length, rest = plan.slice(1);
   const foldB = plan.length && fin.length ? `<button class="fold1" data-x="done" aria-expanded="${open}"><span>끝난 레슨 ${fin.length}건 ${open ? '접기' : '보기'}</span>${open ? IC.u : IC.d}</button>` : '';
   const list = rest.length || fin.length ? `<div class="list">${rest.map(l => lessonRow(l, true)).join('')}${foldB}${open ? fin.map(l => lessonRow(l, true)).join('') : ''}</div>` : !ls.length ? '<div class="empty">이날은 레슨이 없어요.</div>' : '';
-  return head + (nx ? nextHtml(nx) : '') + reqBar() + cmtBar() + holBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
+  return head + (nx ? nextHtml(nx) : '') + reqBar() + cmtBar() + holBar() + agBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
     (plan.length ? `<div class="row"><button class="btn grow" data-act="allOk">남은 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨 휴강</button></div>` : '') +
     `<div class="care"><button data-filter="renew">재등록 <b>${c.renew}</b></button><button data-filter="makeup">보강 <b>${c.makeup}</b></button><button data-filter="due">미결제 <b>${c.due}</b></button></div>
   <button class="btn w" data-act="addLesson" style="margin-bottom:12px">레슨 추가 (보강·원포인트)</button>${isT ? earnSlimHtml() : ''}`;
@@ -378,7 +379,7 @@ function commHtml() {
   return '<div class="card"><h2>준비하고 있어요</h2><p class="meta">아직 쓸 수 있는 기능이 없어요. 준비되면 여기에서 알려 드릴게요.</p></div>';
 }
 function venueHtml() {
-  return `<div class="card"><label for="vName" style="margin-top:0">테니스장 이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"></div>`;
+  return `<div class="card"><label for="vName" style="margin-top:0">테니스장 이름</label><input id="vName" value="${esc(S.venue?.name || '')}"><label for="vLesson">레슨 시간 안내</label><input id="vLesson" value="${esc(S.venue?.lesson || '')}"><label for="coachName">코치 이름</label><input id="coachName" value="${esc(S.coach || '')}"><label for="vTel">안내 문구에 넣을 전화번호</label><input id="vTel" inputmode="tel" maxlength="20" value="${esc(S.venue?.tel || '')}"></div>`;
 }
 function dataHtml() {
   return `<div class="card"><h2>백업 파일 받기</h2><p class="meta">회원·레슨·결제 기록을 파일 하나로 저장해요.</p><button class="btn pri w" data-act="export">백업 파일 받기</button></div>
@@ -475,11 +476,13 @@ function memberForm(m) {
   return `<label for="fName" style="margin-top:0">이름</label><input id="fName" value="${esc(m?.name || '')}">
   <div class="g2"><div><label for="fType">형태</label><select id="fType">${['1:1', '2:1'].map(t => `<option ${m?.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
   <div><label for="fRest">상태</label><select id="fRest">${['', '보류 · 부상', '보류 · 여행', '보류 · 기타', '종료'].map(r => `<option value="${r}" ${(m?.rest || '') === r ? 'selected' : ''}>${r || '활동 중'}</option>`).join('')}</select></div></div>
+  ${m && isEnd(m) ? `<label for="fEnd">그만둔 날</label><input id="fEnd" type="date" max="${todayNow()}" value="${esc(AG.endOf(S, m))}">` : ''}
   <label for="fPhone">연락처</label><input id="fPhone" inputmode="tel" value="${esc(m?.phone || '')}">
   <label for="fPlan">등록 상품</label><select id="fPlan">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m?.plan === p.k ? 'selected' : ''}>${esc(p.n)}</option>`).join('')}</select>
   ${m ? `<div class="g2"><div><label for="fBase">진행 횟수 (조정)</label><input id="fBase" inputmode="numeric" value="${usedOf(m)}"></div><div><label for="fTotal">등록 횟수</label><input id="fTotal" inputmode="numeric" value="${esc(m.total)}"></div></div>` : ''}
   <label for="fMemo">메모</label><input id="fMemo" value="${esc(m?.memo || '')}">
   ${m ? `<details class="fold" style="background:var(--card)"><summary>가입 정보 ${m.join?.sido ? '· ' + esc(m.join.sido + ' ' + (m.join.gu || '')) : '(미입력)'}</summary>${joinHtml(m)}</details>` : joinHtml(null)}
+  ${agreeHtml(m)}
   <button class="btn pri w" style="margin-top:16px" data-act="saveMember" data-id="${esc(m?.id || '')}">저장</button>
   ${m ? `<button class="btn line w" style="margin-top:12px" data-act="delMember" data-id="${esc(m.id)}">회원 삭제</button>` : ''}`;
 }
@@ -532,7 +535,7 @@ document.addEventListener('click', async e => {
   if (d.week) { weekBase = addDays(weekBase, 7 * +d.week); return render(); }
   if (d.mm) { moreMonth += +d.mm; return render(); }
   if (d.lesson) { openLesson(d.lesson, false); const x = d.sec && $(d.sec); if (x) { x.hidden = false; if (d.sec !== 'secOff') x.scrollIntoView({ block: 'center' }); } return; }
-  if (d.member) return openMember(d.member, 'sum');
+  if (d.member) return openMember(d.member, d.to || 'sum');
   if (d.group) return openGroup(d.group);
   if (d.ls || d.lsr) {
     const l = S.lessons.find(x => x.id === (d.lid || $('shBody').dataset.lesson)); if (!l) return;
@@ -632,15 +635,21 @@ document.addEventListener('click', async e => {
       if (!m && !$('fPhone').value.trim()) { toast('연락처를 입력해 주세요'); return $('fPhone').focus(); }
       if (!m && J && !J.sido) { toast('지역(시·도)을 선택해 주세요'); return $('jSido').focus(); }
       if (!m && J && !J.agree) { toast('개인정보 수집·이용 동의가 필요해요'); return $('jAgree').focus(); }
+      const agP = !!$('fAgP')?.checked, agA = !!$('fAgA')?.checked;
+      if (agP !== agA && !(m && AG.agreed(m))) { toast('1번과 2번에 모두 동의하셨을 때만 적을 수 있어요'); return $(agP ? 'fAgA' : 'fAgP').focus(); }
+      if (agP && agA && m?.again?.off && ($('fAgD')?.value || todayNow()) < m.again.off) { toast(`${dayK(m.again.off)}에 그만 받겠다고 하셨어요. 그 뒤에 다시 동의받은 날을 적어 주세요`); return $('fAgD').focus(); }
       if (!m) { m = { id: uid('m'), base: 0, since: TODAY, notes: [], total: planOf(plan)?.c || 4 }; S.members.push(m); }
+      const was = m.rest;
       Object.assign(m, { name, type: $('fType').value, rest: $('fRest').value, phone: $('fPhone').value.trim(), memo: $('fMemo').value.trim(), plan });
       if (J) m.join = { ...(m.join || {}), ...J, at: m.join?.at || J.at };
+      AG.setEnd(S, m, was, $('fEnd')?.value, todayNow()); const wasAg = AG.agreed(m); if ($('fAgP')) AG.setAgree(m, agP && agA, todayNow(), $('fAgD')?.value);
       // 남은 횟수를 바꾸는 조정은 기록과 함께 (logic.js)
       if ($('fTotal')) L.setTotal(S, m, $('fTotal').value);
       if ($('fBase')) L.setUsed(S, m, $('fBase').value);
       if (isEnd(m)) L.removeLessons(S, l => l.mid === m.id && l.status === 'plan' && l.date > TODAY, 'end');
       const st = L.staleOf(S, m.id).length;
-      save(); render(); openMember(m.id); return toast(st ? `저장했어요 · 처리 안 한 레슨 ${st}건은 이 화면에만 보여요` : '저장했어요');
+      save(); render(); if (AG.agreed(m) !== wasAg) { agTell(m.id); return toast('저장했어요 · 처리 결과를 14일 안에 알려 주세요'); }
+      openMember(m.id); return toast(st ? `저장했어요 · 처리 안 한 레슨 ${st}건은 이 화면에만 보여요` : isEnd(m) && was !== '종료' && !AG.agreed(m) && !m.again ? '저장했어요 · 정보 탭에서 재등록 안내를 받으실지 적어 둘 수 있어요' : '저장했어요');
     }
     case 'addSlot': { const s = { id: uid('s'), mid: d.id, day: +$('slDay').value, time: $('slTime').value, dur: 30 }; if (!s.time) return; S.slots.push(s); slotAdded(s); save(); render(); openMember(d.id); return toast(`${DAYS[s.day]} ${s.time} 고정 추가 · 레슨 자동 생성`); }
     case 'delSlot': { const s = S.slots.find(x => x.id === d.id); if (!d.sure) { b.dataset.sure = 1; b.textContent = '삭제?'; return; } S.slots = S.slots.filter(x => x !== s); slotRemoved(s); save(); render(); openMember(s.mid); return toast('고정 시간을 지웠어요'); }
@@ -716,6 +725,14 @@ document.addEventListener('click', async e => {
       for (const l of ls()) delete l.hq;           // 코치 앱에서 안 보이는 질문이 회원 화면에 남지 않게
       S.hdays = (S.hdays || []).filter(h => h.d !== d.d); save(); render(); return toast('쉬는 날을 지웠어요');
     }
+    case 'agOpen': return agOpen();
+    case 'agAsk': { const m = mem(d.id); return m && agAsk(m); }
+    case 'agTell': return agTell(d.id);
+    case 'agTel': { const v = $('agTel').value.trim(); if (v.replace(/\D/g, '').length < 8) { toast('전화번호를 확인해 주세요'); return $('agTel').focus(); } S.venue = { ...S.venue, tel: v }; save(); return agMsg(d.id); }
+    case 'agMsg': return agMsg(d.id);
+    case 'agKind': { const m = mem($('agTxt')?.dataset.mid); if (!m) return; $('agTxt').value = AG.text(d.k, S, m, d.n); document.querySelectorAll('[data-act=agKind]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); return; }
+    case 'agCopy': { const x = $('agTxt'); try { await navigator.clipboard.writeText(x.value); toast(`복사했어요. 보낸 뒤 "${d.t || '연락했어요'}"를 눌러 주세요`); } catch (e2) { x.select(); toast('길게 눌러 복사해주세요'); } return; }
+    case 'agTold': case 'agDone': case 'agSkip': case 'agStop': case 'agKeep': return agDo(a, d.id);
     case 'cmtOpen': cmtNew.clear(); openSheet('새 댓글', `<div id="cmtList">${cmtListHtml()}</div>`); cmtWatch(); return cmtLoad(true);
     case 'cmtGo': return cmtGo(d.id, d.k);
     case 'cmtWrite': cmtEdit(d.id, d.k); noteFill(true); return $('cmt-' + d.k)?.querySelector('textarea')?.focus();
@@ -777,7 +794,7 @@ function bindInputs() {
   if (pv) pv.onchange = () => { const v = +pv.value.replace(/[^\d.]/g, '') || 0; if (S.pay.mode === 'rate') S.pay.rate = v; else S.pay.hourly = v; save(); render(); };
   document.querySelectorAll('[data-prod]').forEach(i => i.onchange = () => { const p = S.products[+i.dataset.prod]; p[i.dataset.f] = i.dataset.f === 'f' ? (+i.value.replace(/\D/g, '') || 0) : i.value; save(); });
   document.querySelectorAll('[data-disc]').forEach(i => i.onchange = () => { const x = S.discounts[+i.dataset.disc]; x[i.dataset.f] = i.dataset.f === 'v' ? (+i.value.replace(/[^\d.]/g, '') || 0) : i.value; save(); });
-  for (const [id, fn] of [['vName', v => S.venue.name = v], ['vLesson', v => S.venue.lesson = v], ['coachName', v => S.coach = v]]) { const el = $(id); if (el) el.onchange = () => { fn(el.value.trim()); save(); render(); }; }
+  for (const [id, fn] of [['vName', v => S.venue.name = v], ['vLesson', v => S.venue.lesson = v], ['coachName', v => S.coach = v], ['vTel', v => S.venue.tel = v]]) { const el = $(id); if (el) el.onchange = () => { fn(el.value.trim()); save(); render(); }; }
   const lm = document.querySelector('[data-lmemo]'); if (lm) lm.onchange = () => { const l = S.lessons.find(x => x.id === lm.dataset.lmemo); l.memo = lm.value.trim(); save(); render(); };
 }
 // R22·R23: 파일 불러오기는 "의도한 바꾸기". 로그인했으면 클라우드와 다른 기기도 바뀐다는 것을 알리고,
@@ -823,7 +840,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v25';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v26';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -2129,6 +2146,64 @@ async function holDo(act, day, id) {
   save(); render(); holFill();
   toast(ask1.length ? `${ask1.length}명의 회원 화면에 물어봤어요` : go.length && done.length ? `진행 ${go.length}건 · 휴강 ${done.length}건으로 확정했어요` : go.length ? `${go.length}건 진행하기로 했어요` : `${done.length}건 휴강했어요. 횟수는 줄지 않아요`,
     () => { for (const [l, r] of done.slice().reverse()) L.undoProcess(S, l, r); for (const [l, o] of ch) if (o) l.hq = o; else delete l.hq; save(); render(); holFill(); }, null, '공휴일 결정 취소');
+}
+// ---------- 이전 회원 연락 알림 (docs/spec/again.md) ----------
+// 코치님만 본다. 앱이 보내지 않고 문구만 만든다. 동의한 분만 권하고, 1년이 지나면 정보를 지울지 묻는다
+function agreeHtml(m) {
+  const on = !!m && AG.agreed(m), off = m?.again?.off, c = on ? 'checked' : '';
+  return `<div class="card" id="agBox" style="margin-top:12px"><h2>[선택] 광고성 정보 수신동의</h2><p class="meta">${on ? `${dayK(m.again.d)}에 동의로 적었어요. 그만 받겠다고 하시면 체크를 풀고 저장해 주세요.` : `${off ? `${dayK(off)}에 그만 받기로 했어요. ` : ''}그만두신 뒤 안부·재등록 안내를 받으실지 만나서 여쭤보고, 둘 다 동의하셨을 때만 체크해 주세요. 만 14세 미만은 보호자께 여쭤보세요.`}</p>
+  <label class="ck"><input type="checkbox" id="fAgP" ${c}><span>1. 개인정보 이용 동의 <small>${AG.ASK[0]}</small></span></label>
+  <label class="ck"><input type="checkbox" id="fAgA" ${c}><span>2. 광고성 정보 수신동의 <small>${AG.ASK[1]}</small></span></label>
+  ${on ? '' : `<label for="fAgD">동의받은 날</label><input id="fAgD" type="date" ${off ? `min="${esc(off)}"` : ''} max="${todayNow()}" value="${todayNow()}">`}${m && !on ? `<button class="btn w" style="margin-top:8px" data-act="agAsk" data-id="${esc(m.id)}">회원님께 보여 드릴 글</button>` : ''}</div>`;
+}
+function agAsk(m) {
+  openSheet('광고성 정보 수신동의', `<div class="card" id="agAskBox"><h2>[선택] 광고성 정보 수신동의</h2><p>${esc(AG.askHead(S))}</p><p><b>1. 개인정보 이용</b><br>${AG.ASK[0]}</p><p><b>2. 광고성 정보 받기</b><br>${AG.ASK[1]}</p><p>언제든 "그만"이라고 하시면 바로 멈춥니다. 원하지 않으셔도 되고, 레슨에는 아무 영향이 없습니다.</p><p style="margin-bottom:0"><b>1번과 2번에 각각 동의하시나요?</b></p></div>
+  <p class="meta hi"><b>코치님께:</b> 이 글은 만나서 보여 드리거나 읽어 드리세요. 광고 동의만 받으려고 카톡이나 문자로 보내면 규칙 위반이 될 수 있어요.</p><button class="btn w" data-member="${esc(m.id)}" data-to="info">동의 적으러 가기</button>`);
+}
+function agBar() {
+  if (curDate !== TODAY) return '';
+  const { tell, talk, old, none } = AG.list(S, todayNow()); if (!tell.length && !talk.length && !old.length && !none.length) return '';
+  const fest = talk.flatMap(x => x.why).find(w => w.k !== '1m')?.n;
+  return `<button class="cmbar hol wait" id="agBar" data-act="agOpen">${IC.msg}<span><b>${talk.length ? `이전 회원 ${talk.length}명께 연락해 볼까요?` : tell.length ? `수신동의 결과를 알려 주세요` : old.length ? '보관 기간이 지난 회원이 있어요' : '그만둔 날을 적어 주세요'}</b><small>${[fest ? `${fest} 인사` : talk.length ? '그만둔 지 한 달이 지났어요' : '', tell.length ? `결과 알림 ${tell.length}명` : '', old.length ? `1년 지난 회원 ${old.length}명` : '', none.length ? `날짜 모름 ${none.length}명` : ''].filter(Boolean).join(' · ')}</small></span>${IC.r}</button>`;
+}
+function agOpen() {
+  const { tell, talk, old, none } = AG.list(S, todayNow()), when = m => `${AG.endOf(S, m).slice(0, 4)}년 ${dayK(AG.endOf(S, m))}${m.endAt ? '에 그만두셨어요' : ' 마지막 레슨'}`, info = m => `<button class="btn" data-member="${esc(m.id)}" data-to="info" aria-label="${esc(m.name)} 정보 열기">정보 열기</button>`;
+  const trow = ({ m, kind }) => { const by = AG.tellBy(m, todayNow()); return `<div class="hl"><div><b>${esc(m.name)}</b><small>${`${kind === '2y' ? '2년마다 확인' : kind === 'on' ? '동의' : '그만 받기'} · ${by < todayNow() ? `<b class="over">${md(by)}까지였어요</b>` : `${md(by)}까지`}`}</small></div><button class="btn" data-act="agTell" data-id="${esc(m.id)}" aria-label="${esc(m.name)} 결과 글 보기">글 보기</button></div>`; };
+  const row = ({ m, why }) => `<div class="card"><h2 style="margin-bottom:4px">${esc(m.name)} <small>${why.map(w => w.k === '1m' ? '한 달 지남' : esc(w.n)).join(' · ')}</small></h2><p class="meta">${when(m)}</p>
+    <button class="btn pri w" data-act="agMsg" data-id="${esc(m.id)}">보낼 문구 고르기</button><div class="g2" style="margin-top:8px"><button class="btn" data-act="agSkip" data-id="${esc(m.id)}">이번엔 넘기기</button><button class="btn" data-act="agStop" data-id="${esc(m.id)}">이분은 그만</button></div></div>`;
+  const orow = m => `<div class="hl"><div><b>${esc(m.name)}</b><small>${when(m)}</small></div>${m.keepTo ? '' : `<button class="btn" data-act="agKeep" data-id="${esc(m.id)}" aria-label="${esc(m.name)} 일주일 뒤 다시">일주일 뒤</button>`}${info(m)}</div>`;
+  openSheet('이전 회원', `<div id="agList">${tell.length ? `<div class="card"><h2>처리 결과 알리기 <small>${tell.length}명</small></h2><p class="meta">광고 수신을 동의하거나 거부하신 분께는 14일 안에 결과를 알려야 해요.</p>${tell.map(trow).join('')}</div>` : ''}
+  ${talk.length ? '<p class="meta">안내를 받겠다고 하신 분만 보여요. 앱이 보내지 않고, 문구를 복사해 직접 보내시는 거예요.</p>' + talk.map(row).join('') : ''}
+  ${old.length ? `<div class="card"><h2>1년이 지났어요 <small>${old.length}명</small></h2><p class="meta">가입 때 안내한 보관 기간(1년)이 끝났어요. 정보를 열어 맨 아래 "회원 삭제"로 지워 주세요.</p>${old.map(orow).join('')}</div>` : ''}
+  ${none.length ? `<div class="card"><h2>그만둔 날을 적어 주세요 <small>${none.length}명</small></h2><p class="meta">날짜를 알아야 1년이 지났을 때 알려 드릴 수 있어요.</p>${none.map(m => `<div class="hl"><div><b>${esc(m.name)}</b></div>${info(m)}</div>`).join('')}</div>` : ''}${tell.length || talk.length || old.length || none.length ? '' : '<div class="empty">지금 연락을 권할 회원이 없어요.</div>'}</div>`);
+}
+function agTell(id) {
+  const m = mem(id), k = m ? AG.tellOf(m, todayNow()) : ''; if (!k) return agOpen();
+  openSheet('처리 결과 알리기', `<p class="meta" style="margin-top:0">${esc(m.name)}님께 보내 주세요. ${k === '2y' ? '동의하신 분께는 2년마다 다시 알려야 해요. ' : ''}<b>${dayK(AG.tellBy(m, todayNow()))}까지</b> 알려야 해요. 이 글에는 홍보 내용을 넣지 마세요.</p><textarea id="agTxt" aria-label="처리 결과 글" style="min-height:190px">${esc(AG.tellText(k, S, m))}</textarea>
+  <button class="btn pri w" style="margin-top:8px" data-act="agCopy" data-t="보냈어요">복사</button><div class="g2" style="margin-top:8px"><button class="btn" data-act="agOpen">나중에</button><button class="btn" data-act="agTold" data-id="${esc(m.id)}">보냈어요</button></div>`);
+}
+function agMsg(id) {
+  const m = mem(id), why = m ? AG.reasons(S, m, todayNow()) : []; if (!why.length) return agOpen();
+  if (!S.venue?.tel) return openSheet('연락처를 먼저 적어 주세요', `<p class="meta" style="margin-top:0">광고 문구 첫 줄에는 보내는 사람의 전화번호가 있어야 해요. 한 번만 적으면 되고, 더보기 → 업장 정보에서 바꿀 수 있어요.</p><label for="agTel">문구에 넣을 전화번호</label><input id="agTel" inputmode="tel" maxlength="20"><button class="btn pri w" style="margin-top:12px" data-act="agTel" data-id="${esc(id)}">저장하고 문구 고르기</button>`);
+  const fest = why.find(w => w.k !== '1m')?.n || '', K = [...(fest ? [['fest', `${fest} 인사`]] : []), ...AG.KINDS];
+  openSheet(`${m.name}님께 보낼 문구`, `<div class="chips">${K.map(([k, n], i) => `<button data-act="agKind" data-k="${k}" data-n="${esc(fest)}" class="${i ? '' : 'on'}" aria-pressed="${!i}">${n}</button>`).join('')}</div>
+  <textarea id="agTxt" data-mid="${esc(m.id)}" aria-label="보낼 문구" style="margin-top:12px;min-height:290px">${esc(AG.text(K[0][0], S, m, fest))}</textarea>
+  <p class="meta ${AG.night(new Date().getHours()) ? 'hi' : ''}">${AG.night(new Date().getHours()) ? '<b>지금은 보내지 마세요.</b> 광고 문구는 밤 9시부터 아침 8시까지 보낼 수 없어요.' : '밤 9시부터 아침 8시까지는 보내지 마세요.'} 첫 줄의 (광고)·전화번호와 마지막 줄은 지우지 마세요.</p>
+  <button class="btn pri w" data-act="agCopy">복사</button><div class="g2" style="margin-top:8px"><button class="btn" data-act="agOpen">목록으로</button><button class="btn" data-act="agDone" data-id="${esc(m.id)}">연락했어요</button></div>`);
+}
+function agDo(act, id) {
+  const m = mem(id), today = todayNow(); if (!m) return agOpen();
+  const old = structuredClone({ ct: m.ct, again: m.again, keepTo: m.keepTo }), why = AG.reasons(S, m, today), k = AG.tellOf(m, today);
+  if (act === 'agKeep') m.keepTo = HOL.addDays(today, 7);
+  else if (act === 'agStop') AG.setAgree(m, false, today);
+  else if (act === 'agTold') { if (!k) return agOpen(); AG.told(m, k, today); }
+  else if (!why.length) return agOpen();
+  else m.ct = { ...m.ct, k: [...(m.ct?.k || []), ...why.map(w => w.k)], ...(act === 'agDone' ? { d: today } : {}) };
+  save(); render(); if (act === 'agStop') agTell(id); else agOpen();
+  toast({ agKeep: '일주일 뒤에 다시 알려 드릴게요', agStop: '이제 이분께는 연락을 권하지 않아요', agSkip: '이번엔 넘겼어요', agDone: '연락했다고 적었어요', agTold: '결과를 알렸다고 적었어요' }[act], () => {
+    const x = mem(id); if (!x) return; for (const [k, v] of Object.entries(old)) if (v === undefined) delete x[k]; else x[k] = v;
+    save(); render(); if ($('agList') || $('agTxt')) agOpen();
+  }, null, '이전 회원 처리 취소');
 }
 function hdayHtml() {
   const a = (S.hdays || []).filter(h => h.d >= todayNow()), nx = Object.entries(HOL.LIST).filter(([d]) => d >= todayNow()).slice(0, 4);

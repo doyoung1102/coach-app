@@ -4,6 +4,7 @@
 //       마음대로 고르지 않고 충돌로 돌려준다. 이름·전화번호를 console에 찍지 않는다.
 
 import { leftRaw, startRenew, applyStatus, autoStartFor } from './logic.js';
+import { mergeCt, mergeAgain } from './again.js';
 
 // 데이터에 붙는 동기화 칸 (내용 비교에서 뺀다)
 export const SYNC_KEYS = ['owner', 'dev', 'devName', 'savedAt', 'syncWhy'];
@@ -275,8 +276,10 @@ export function merge(base, mine, theirs, opts = {}) {
       }
       const out = fieldsOf(b, m, t, [...MONEY, 'notes']);
       if (m.notes || t.notes) out.notes = mergeNotes(b ? b.notes || [] : null, m.notes || [], t.notes || []);
+      const both = k => m[k] && t[k] && !eq(m[k], t[k]) && !eq(m[k], b?.[k]) && !eq(t[k], b?.[k]);   // 이전 회원 연락 표시·동의는 한쪽을 버리지 않고 합친다
+      if (both('ct')) out.ct = mergeCt(m.ct, t.ct); if (both('again')) out.again = mergeAgain(m.again, t.again);
       for (const k of MONEY) if (mside[k] !== undefined) out[k] = clone(mside[k]);
-      for (const k of Object.keys(out)) if (!MONEY.includes(k) && k !== 'notes' && !eq(m[k], t[k]) && (!b || (!eq(m[k], b[k]) && !eq(t[k], b[k])))) notes.push({ code: 'lww', mid: id, field: k });
+      for (const k of Object.keys(out)) if (!MONEY.includes(k) && !['notes', 'ct', 'again'].includes(k) && !eq(m[k], t[k]) && (!b || (!eq(m[k], b[k]) && !eq(t[k], b[k])))) notes.push({ code: 'lww', mid: id, field: k });
       members.push(out);
       continue;
     }
