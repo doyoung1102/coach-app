@@ -1056,3 +1056,44 @@ test('여러 번 번갈아 동기화 (고정 시드 2 × 600회): 순서대로 �
   }
   assert.ok(clean > 500 && confl > 100, JSON.stringify({ total, clean, confl }));
 });
+
+// ---------- 레슨 노트: 하나씩 합치기 ----------
+const nt = (d, t, x = {}) => ({ d: `2026-12-${d}`, t, v: '', ...x }), clip = p => ({ p, u: 'https://ex.com/' + p, x: '2027-01-20' });
+const bothWays = (b, m, t) => { const x = Y.mergeNotes(b, m, t), y = Y.mergeNotes(b, t, m); assert.deepEqual(x, y); return x; };
+test('노트: 한쪽 고정 + 다른 쪽 새 노트, 양쪽 새 노트 → 모두 남고 안내 없음', () => {
+  const t = trio(); for (const S of [t.base, t.mine, t.theirs]) mem(S, 'm1').notes = [nt(10, 'A'), nt(11, 'B')];
+  mem(t.mine, 'm1').notes[0].pin = true; mem(t.mine, 'm1').notes.push(nt(20, '폰')); mem(t.theirs, 'm1').notes.push(nt(15, 'PC')); edit(t.mine); edit(t.theirs);
+  const r = Y.merge(t.base, t.mine, t.theirs), r2 = Y.merge(t.base, t.theirs, t.mine);
+  assert.deepEqual(mem(r.data, 'm1').notes, [nt(10, 'A', { pin: true }), nt(11, 'B'), nt(15, 'PC'), nt(20, '폰')]);
+  assert.deepEqual(mem(r2.data, 'm1').notes, mem(r.data, 'm1').notes); assert.deepEqual(r.conflicts, []); assert.deepEqual(r.notes, []);
+});
+test('노트: 영상 지우기 + 고정 → 영상은 지워지고 글은 고정, 영상만 있던 노트는 지워진 채', () => {
+  const b = [nt(10, '글', { c: clip('p1') }), nt(10, '', { c: clip('p2') }), nt(10, '', { c: clip('p3') })];
+  const m = [nt(10, '글'), b[2]], t = [{ ...b[0], pin: true }, { ...b[1], pin: true }, { ...b[2], pin: true }];
+  assert.deepEqual(bothWays(b, m, t), [nt(10, '글', { pin: true }), { ...b[2], pin: true }]);
+});
+test('노트: 같은 내용이 여러 개면 개수대로, 고정 풀기는 바꾼 쪽대로', () => {
+  const b = [nt(10, '같음'), nt(10, '같음'), nt(11, '고정', { pin: true })];
+  assert.deepEqual(bothWays(b, [b[0], { ...b[1], pin: true }, b[2]], [...b.slice(0, 2), nt(11, '고정'), nt(12, '같음')]), [b[0], { ...b[1], pin: true }, nt(11, '고정'), nt(12, '같음')]);
+  assert.equal(bothWays(b, [...b, nt(12, '새')], [...b, nt(12, '새'), nt(12, '새')]).length, 5);
+});
+test('노트: 기준본이 없으면 양쪽을 합치고, 같은 노트는 하나로 (한쪽이라도 고정이면 고정)', () => {
+  assert.deepEqual(bothWays(null, [nt(10, 'A', { pin: true }), nt(12, '폰')], [nt(10, 'A'), nt(11, 'PC')]), [nt(10, 'A', { pin: true }), nt(11, 'PC'), nt(12, '폰')]);
+});
+test('노트: 충돌에서 어느 쪽을 골라도 양쪽 노트가 남는다', () => {
+  const t = trio(); L.applyStatus(t.mine, les1(t.mine, 'a2'), 'ok', null, { now: edit(t.mine) }); L.applyStatus(t.theirs, les1(t.theirs, 'a2'), 'noshow', null, { now: edit(t.theirs) });
+  mem(t.mine, 'm1').notes = [nt(20, '폰')]; mem(t.theirs, 'm1').notes = [nt(21, 'PC')];
+  const r = Y.merge(t.base, t.mine, t.theirs); assert.deepEqual(keys(r), ['m:m1']);
+  for (const k of ['mine', 'theirs']) { const d = Y.applyPicks(r, { 'm:m1': k }); assert.deepEqual(mem(d, 'm1').notes.map(n => n.t), ['폰', 'PC']); assert.equal(les1(d, 'a2').status, k === 'mine' ? 'ok' : 'noshow'); }
+});
+test('노트: 무작위 3000회 — 순서를 바꿔도 같고, 새 노트는 안 사라지고, 지운 노트는 안 살아난다', () => {
+  let s = 11; const rnd = k => { s = (s * 1103515245 + 12345) & 0x7fffffff; return (s >> 8) % k; };
+  for (let i = 0; i < 3000; i++) {
+    let id = 0; const b = Array.from({ length: rnd(6) }, () => nt(10 + rnd(3), 'x' + rnd(3), { ...(rnd(3) ? {} : { c: clip('b' + id++) }), ...(rnd(4) ? {} : { pin: true }) })).sort((x, y) => x.d < y.d ? -1 : x.d > y.d ? 1 : 0);
+    const side = w => { let a = clone(b); const cut = []; for (let k = rnd(4); k-- > 0;) { const n = a[rnd(a.length || 1)], op = rnd(3); if (op === 0) a.push(nt(12 + rnd(2), w + k)); else if (!n) continue; else if (op === 1) n.pin ? delete n.pin : n.pin = true; else if (n.c) { cut.push(n.c.p); delete n.c; if (rnd(2)) a = a.filter(z => z !== n); } } return [a.sort((x, y) => x.d < y.d ? -1 : x.d > y.d ? 1 : 0), cut]; };
+    const [m, c1] = side('m'), [t, c2] = side('t'), out = bothWays(b, m, t);
+    for (const n of [...m, ...t]) if (/^[mt]/.test(n.t)) assert.ok(out.some(z => z.t === n.t && z.d === n.d), `${i} 새 노트 사라짐`);
+    assert.ok(!out.some(z => z.c && [...c1, ...c2].includes(z.c.p)), `${i} 지운 영상이 살아남`);
+    assert.deepEqual(Y.mergeNotes(m, out, m), out); assert.ok(out.every((z, k) => !k || out[k - 1].d <= z.d));
+  }
+});

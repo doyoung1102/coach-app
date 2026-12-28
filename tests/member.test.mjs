@@ -57,3 +57,10 @@ test('신청한 레슨이 그대로인지: 옮김·처리·지움·다른 회원
   assert.equal(requestState(s, r), 'ready'); assert.equal(requestState(s, { ...r, t: '11:00' }), 'changed');
   assert.equal(requestState(s, { ...r, lid: 'l3' }), 'done'); assert.equal(requestState(s, { ...r, lid: 'zz' }), 'gone'); assert.equal(requestState(s, { ...r, mid: 'm2' }), 'gone');
 });
+
+test('고정한 노트: 30개보다 오래돼도 보내고, 시작일 전이거나 보여 줄 것이 없으면 고정하지 않음', () => {
+  const s = S(), day = i => new Date(Date.UTC(2026, 9, 1 + i)).toISOString().slice(0, 10), o = { notesFrom: '2026-10-01', today: '2026-12-23' };
+  s.members[0].notes = [{ d: '2026-09-30', t: '시작일 전', pin: true }, { d: day(0), t: '고정', pin: true, 비밀: 1 }, { d: day(1), t: '', c: { p: 'x', u: 'https://ex.com/c', x: '2026-11-01' }, pin: true }, ...Array.from({ length: 35 }, (_, i) => ({ d: day(i + 2), t: 'n' + i }))];
+  const n = buildView(s, s.members[0], o).notes;
+  assert.equal(n.length, 31); assert.deepEqual(n.at(-1), { pin: true, d: day(0), t: '고정', v: '' }); assert.equal(n[0].t, 'n34'); assert.equal(n.filter(x => x.pin).length, 1);
+});

@@ -40,6 +40,40 @@ export function unionHist(...lists) {
   return [...seen.entries()].sort(([ka, a], [kb, b]) => (+a.t || 0) - (+b.t || 0) || (ka < kb ? -1 : ka > kb ? 1 : 0)).map(([, e]) => e);
 }
 
+// 레슨 노트 합치기 (노트 하나씩). 노트에는 id가 없어 고정(pin)을 뺀 내용으로 짝을 맞추고, 같은 내용이 여러 개면 개수대로 센다
+// 기준본에 있던 노트: 한쪽이 지웠으면 지우고, 고정·영상 지우기는 바꾼 쪽을 따른다. 새로 쓴 노트는 양쪽 다 남긴다
+// 순서: 날짜순, 같은 날은 기준본에 있던 것 먼저. 이 기기·다른 기기를 바꿔 넣어도 결과가 같다
+const noteTxt = n => stable([n.d ?? '', n.t || '', n.v || '']), noteId = n => stable([noteTxt(n), n.c?.p || '']);
+export function mergeNotes(b, m, t) {
+  if (eq(m, t)) return clone(m);
+  if (b && eq(m, b)) return clone(t);
+  if (b && eq(t, b)) return clone(m);
+  const list = a => (Array.isArray(a) ? a : []).filter(n => n && typeof n === 'object'), base = list(b);
+  const pair = side => {
+    const rest = list(side), take = f => { const i = rest.findIndex(f); return i < 0 ? null : rest.splice(i, 1)[0]; };
+    const got = base.map(n => take(x => noteId(x) === noteId(n)));
+    base.forEach((n, i) => { if (!got[i] && n.c?.p) got[i] = take(x => !x.c?.p && noteTxt(x) === noteTxt(n)); });   // 영상만 지운 노트
+    return { got, add: rest };
+  };
+  const M = pair(m), T = pair(t), out = [];
+  base.forEach((n, i) => {
+    const x = M.got[i], y = T.got[i]; if (!x || !y) return;
+    const o = {};
+    for (const k of idsOf(new Map(Object.entries(n)), new Map(Object.entries(x)), new Map(Object.entries(y)))) {
+      const v = eq(y[k], n[k]) ? x[k] : eq(x[k], n[k]) ? y[k] : stable(x[k]) <= stable(y[k]) ? x[k] : y[k];
+      if (v !== undefined) o[k] = clone(v);
+    }
+    out.push(o);
+  });
+  const [p, q] = stable(M.add) <= stable(T.add) ? [M.add, T.add] : [T.add, M.add], add = p.map(clone), left = [...add];
+  for (const n of q) {
+    const i = left.findIndex(x => noteId(x) === noteId(n));
+    if (i < 0) add.push(clone(n)); else if (n.pin) left.splice(i, 1)[0].pin = true; else left.splice(i, 1);
+  }
+  const day = n => String(n.d ?? '');
+  return [...out, ...add].map((n, i) => [n, i]).sort(([a, i], [z, j]) => day(a) < day(z) ? -1 : day(a) > day(z) ? 1 : i - j).map(([n]) => n);
+}
+
 // 2자 비교(기준본 없음)에서 지운 것을 기록으로 알아낸다
 // lessons: 레슨 id → 지울 때 상태 (마지막 기록이 del/drop. 뒤에 undel이 있으면 살아 있음)
 export function deletedByHist(hist) {
@@ -239,9 +273,10 @@ export function merge(base, mine, theirs, opts = {}) {
         else if (lead.has(id)) mside = lead.get(id) === 'mine' ? m : t;   // 기록상 한쪽이 최신
         else { mside = t; addConf('m:' + id, 'edit'); }
       }
-      const out = fieldsOf(b, m, t, MONEY);
+      const out = fieldsOf(b, m, t, [...MONEY, 'notes']);
+      if (m.notes || t.notes) out.notes = mergeNotes(b ? b.notes || [] : null, m.notes || [], t.notes || []);
       for (const k of MONEY) if (mside[k] !== undefined) out[k] = clone(mside[k]);
-      for (const k of Object.keys(out)) if (!MONEY.includes(k) && !eq(m[k], t[k]) && (!b || (!eq(m[k], b[k]) && !eq(t[k], b[k])))) notes.push({ code: 'lww', mid: id, field: k });
+      for (const k of Object.keys(out)) if (!MONEY.includes(k) && k !== 'notes' && !eq(m[k], t[k]) && (!b || (!eq(m[k], b[k]) && !eq(t[k], b[k])))) notes.push({ code: 'lww', mid: id, field: k });
       members.push(out);
       continue;
     }
@@ -471,7 +506,10 @@ function applyBundle(data, c, X) {
     return;
   }
   const mid = c.id;
-  put(data.members, mid, clone(X.members.find(m => m.id === mid)));
+  // 레슨 노트는 고르는 대상이 아니다: 어느 쪽을 골라도 합친 노트를 그대로 둔다
+  const xm = clone(X.members.find(m => m.id === mid)), cur = data.members.find(m => m.id === mid);
+  if (xm && cur?.notes && c.type === 'edit') xm.notes = cur.notes;
+  put(data.members, mid, xm);
   data.payments = data.payments.filter(p => p.mid !== mid).concat(X.payments.filter(p => p.mid === mid).map(clone));
   const xl = byId(X.lessons.filter(l => l.mid === mid));
   if (c.type === 'del') {

@@ -14,7 +14,7 @@ const store = {
   all() { try { return JSON.parse(localStorage.getItem(KEYS)) || {}; } catch (e) { return {}; } },
   get: t => store.all()[t],
   set(t, k) { try { const a = store.all(); if (k) { a[t] = k; localStorage.setItem(LAST, t); } else { delete a[t]; if (localStorage.getItem(LAST) === t) localStorage.removeItem(LAST); } localStorage.setItem(KEYS, JSON.stringify(a)); } catch (e) { } },
-  last() { try { return localStorage.getItem(LAST) || ''; } catch (e) { return ''; } },
+  last(t) { try { if (t) localStorage.setItem(LAST, t); return localStorage.getItem(LAST) || ''; } catch (e) { return ''; } },   // 마지막에 본 링크 (바탕화면 앱은 이것을 연다)
 };
 let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
 let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
@@ -57,7 +57,8 @@ function pinAsk() {
 }
 
 const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
-const noteCard = n => `<div class="card"><div class="k"><span>레슨 노트</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}</div>`;
+const hasNote = n => !!n.t || /^https:\/\//.test(n.v || '') || (/^https:\/\//.test(n.c || '') && n.cx > today());   // 영상이 지워져 보여 줄 것이 없는 노트는 뺀다
+const noteCard = n => `<div class="card"><div class="k"><span>${n.pin ? '<span class="pin">📌 고정한 노트</span>' : '레슨 노트'}</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}</div>`;
 function clipShow(b) {
   const box = b.parentElement, v = document.createElement('video'), s = document.createElement('button');
   Object.assign(v, { className: 'clip', src: b.dataset.u, poster: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', controls: true, muted: true, loop: true, playsInline: true });
@@ -67,6 +68,33 @@ function clipShow(b) {
   box.replaceChildren(v, s); v.play().catch(() => { });
 }
 const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}</span>`);
+// ---------- 바탕화면에 추가 ----------
+// 안드로이드: member.webmanifest를 붙이면 크롬이 추가 창(beforeinstallprompt)을 열게 해 준다. 앱은 # 없이 열리고 이 기기에 남은 마지막 링크(LAST)를 쓴다.
+//   링크 값을 manifest에 넣지 않는다 (앱을 만들 때 구글 서버로 나간다)
+// 아이폰: 추가한 앱의 저장소가 사파리와 따로라 주소의 # 값이 꼭 남아야 한다 → manifest를 붙이지 않아 지금 주소가 그대로 담긴다
+const UA = navigator.userAgent, IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1), AND = /Android/.test(UA);
+const KAKAO = /KAKAOTALK/i.test(UA), INAPP = KAKAO || /NAVER\(|Instagram|FBAN|FBAV|\bLine\//i.test(UA);
+const INST = 'memberView:inst';                   // '1': 다음에(카드를 접고 맨 아래 글자 버튼만)
+let instEv = null, instHelp = false, instDone = false;
+const instCan = () => !instDone && !matchMedia('(display-mode: standalone)').matches && !navigator.standalone && (IOS || AND || !!instEv);
+const instOff = () => { try { return localStorage.getItem(INST) === '1'; } catch (e) { return false; } };
+const instSet = x => { try { x ? localStorage.setItem(INST, '1') : localStorage.removeItem(INST); } catch (e) { } };
+if (!IOS && !INAPP) document.head.append(Object.assign(document.createElement('link'), { rel: 'manifest', href: 'member.webmanifest' }));
+const SHARE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></svg>';
+function instSteps() {
+  const li = a => `<ol class="steps">${a.map(x => `<li>${x}</li>`).join('')}</ol>`;
+  if (INAPP) return `<p>${KAKAO ? '카카오톡' : '이 앱'} 안에서는 추가할 수 없어요. ${IOS ? '사파리로' : '크롬으로'} 열어 주세요. 처음 한 번은 비밀번호를 다시 넣어요.</p>${KAKAO ? '<button class="btn pri w" data-act="instOut">다른 브라우저로 열기</button><p class="k">안 열리면 화면의 ⋮ 또는 공유 버튼에서 "다른 브라우저로 열기"를 눌러 주세요.</p>' : li([`화면의 메뉴(⋮ 또는 ⋯)를 눌러요`, `"${IOS ? '사파리' : '다른 브라우저'}로 열기"를 눌러요`])}`;
+  if (IOS) return li([`화면의 공유 버튼 ${SHARE} 을 눌러요. 안 보이면 ⋯ 을 먼저 눌러요`, '아래로 내려 <b>홈 화면에 추가</b>를 눌러요', '오른쪽 위 <b>추가</b>를 눌러요']) + '<p class="k">바탕화면에서 처음 열 때 비밀번호를 한 번 더 넣어요.</p>';
+  return li(['브라우저의 메뉴(⋮ 또는 ☰)를 눌러요', '<b>홈 화면에 추가</b>를 눌러요. 삼성 인터넷은 <b>현재 페이지 추가</b> 다음 <b>홈 화면</b>이에요', '<b>추가</b> 또는 <b>설치</b>를 눌러요']);
+}
+const instCard = () => !instCan() || instOff() ? '' : `<div class="card" id="inst"><b>바탕화면에 추가해 두세요</b><p>다음부터 링크 없이 바로 열 수 있어요.</p>${instHelp ? instSteps() : '<button class="btn pri w" data-act="instGo">바탕화면에 추가</button>'}<button class="txt" data-act="instLater">다음에 할게요</button></div>`;
+async function instGo() {
+  if (!instEv) { instHelp = true; return draw(); }
+  const ev = instEv; instEv = null;                // 추가 창은 한 번만 열 수 있다
+  try { ev.prompt(); await ev.userChoice; } catch (e) { instHelp = true; if (view && !form) draw(); }
+}
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); instEv = e; if (!AND && view && !form && tab === 'home') draw(); });   // PC는 이때 카드가 처음 생긴다
+addEventListener('appinstalled', () => { instDone = true; if (view && !form) { msg = '바탕화면에 추가했어요.'; tab = 'home'; draw(); scrollTo(0, 0); } });
 // ---------- 레슨 변경 신청 ----------
 const canReq = l => !!(reqs && view.req && l.id);
 const waitOf = l => (reqs || []).find(r => r.st === 'wait' && r.lid === l.id);
@@ -131,7 +159,7 @@ async function sendReq(f) {
 
 function draw() {
   if (form) return drawForm();
-  const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = V.notes || [];
+  const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = (V.notes || []).filter(hasNote);
   const total = +V.total || 0, left = +V.left || 0, a = viewAt ? kst(Date.parse(viewAt)) : '';
   const rq = (view.req && reqs || []).filter(r => r.st === 'wait' || (r.st !== 'cancel' && r.d >= plus(today(), -7))).slice(0, 5);
   const dots = total > 0 && total <= 40 ? `<div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</div>` : '';
@@ -140,13 +168,14 @@ function draw() {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
       <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
+      ${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0]) : ''}
       ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}${foot}
-      <button class="txt" data-act="out">이 기기에서 나가기</button>`,
+      ${instOff() && instCan() ? '<button class="txt" data-act="instOpen">바탕화면에 추가</button>' : ''}<button class="txt" data-act="out">이 기기에서 나가기</button>`,
     log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l, reqBtn(l))).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
       <h2>이번 등록분</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : '<div class="empty">아직 지난 레슨이 없어요</div>'}${foot}`,
-    note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${notes.map(noteCard).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
+    note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${[...notes.filter(n => n.pin), ...notes.filter(n => !n.pin)].map(noteCard).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
   };
   app.className = 'in'; nav.hidden = false;
   app.innerHTML = H[tab](); msg = '';
@@ -156,19 +185,20 @@ function draw() {
 // ---------- 흐름 ----------
 async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { view = r.data; viewAt = r.at; const n = seq; if (!view.req) reqs = null; else await loadReqs(); if (n === seq && view && !form) draw(); return; }
+  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; if (!view.req) reqs = null; else await loadReqs(); if (n === seq && view && !form) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
   token = location.hash.slice(1) || store.last(); view = null; reqs = null; form = null; msg = ''; tab = 'home';
   if (!token) return G.none();
+  if (!location.hash) history.replaceState(null, '', '#' + token);   // 아이폰 홈 화면과 '다른 브라우저로 열기'는 이 주소를 그대로 쓴다
   try {
     const key = store.get(token);
     if (key) {
       const r = await rpc('mv_read', { p_key: key }); if (n !== seq) return;
       if (r.st !== 'bad') return show(r);
-      store.set(token, null);                      // 열쇠가 끊김(초기화·새 링크·기간 지남)
+      store.set(token, null); store.last(token);   // 열쇠가 끊김(초기화·새 링크·기간 지남). 바탕화면 앱에서 비밀번호를 다시 넣을 수 있게 링크 값은 남긴다
     }
     const s = await rpc('mv_status', { p_token: token }); if (n !== seq) return;
     s.st === 'new' ? pinNew() : s.st === 'pin' ? pinAsk() : (G[s.st] || G.bad)();
@@ -203,6 +233,10 @@ document.addEventListener('click', async e => {
   if (b.dataset.tab && view) { form = null; tab = b.dataset.tab; draw(); scrollTo(0, 0); }
   else if (b.dataset.act === 'retry') boot();
   else if (b.dataset.act === 'clip') clipShow(b);
+  else if (b.dataset.act === 'instGo') instGo();
+  else if (b.dataset.act === 'instOut') location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
+  else if (b.dataset.act === 'instLater') { instSet(true); instHelp = false; draw(); }
+  else if (b.dataset.act === 'instOpen') { instSet(false); instHelp = !instEv; draw(); document.getElementById('inst')?.scrollIntoView({ block: 'center' }); }
   else if (b.dataset.act === 'req') { const l = (view?.next || []).find(x => x.id === b.dataset.id); if (l) { form = { l, kind: 'move' }; draw(); scrollTo(0, 0); } }
   else if (b.dataset.act === 'formClose') { form = null; draw(); }
   else if (b.dataset.kind && form) { form.kind = b.dataset.kind; for (const x of app.querySelectorAll('[data-kind]')) x.setAttribute('aria-pressed', x === b); document.getElementById('wants').hidden = form.kind !== 'move'; }

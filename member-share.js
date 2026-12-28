@@ -8,6 +8,8 @@ import { urlOf } from './clip.js';
 const at = l => l.date + l.time;
 const asc = (a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0;
 
+// 맨 위에 고정한 노트(n.pin). 영상 보관 기간이 끝나 보여 줄 것이 없으면 고정으로 보지 않는다. 최근 30개보다 오래돼도 보낸다
+export const pinned = (n, today) => !!n.pin && !!(n.t || /^https:\/\//.test(n.v || '') || urlOf(n, today));
 // 회원 한 명의 화면 내용. 종료한 회원은 null (서버에서 볼 수 없게 됨)
 // notesFrom: 이날부터 쓴 노트만, today: 'YYYY-MM-DD'
 // req: 변경 신청을 받는지 (서버 준비가 됐고 코치 앱에 승인 화면이 있을 때만 true → 회원 화면에 신청 버튼이 보임)
@@ -22,8 +24,8 @@ export function buildView(S, m, { notesFrom, today, req }) {
       .map(l => ({ ...(req ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup' })),
     past: mine.filter(l => l.status !== 'plan' && inCur(m, l)).sort(asc).reverse().slice(0, 60)
       .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup' })),
-    notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).slice(-30).reverse()
-      .map(n => ({ d: n.d, t: String(n.t || ''), v: /^https:\/\//.test(n.v || '') ? n.v : '', ...(urlOf(n, today) ? { c: urlOf(n, today), cx: n.c.x } : {}) })),
+    notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).filter((n, i, a) => i >= a.length - 30 || pinned(n, today)).reverse()
+      .map(n => ({ ...(pinned(n, today) ? { pin: true } : {}), d: n.d, t: String(n.t || ''), v: /^https:\/\//.test(n.v || '') ? n.v : '', ...(urlOf(n, today) ? { c: urlOf(n, today), cx: n.c.x } : {}) })),
   };
 }
 

@@ -460,7 +460,7 @@ function openMember(id, to) {
   <div class="row" style="margin-top:8px">${lr >= 1 ? '' /* 남은 1회 이상: 위 "결제 기록 (다음 등록분)" 하나로 (상품·할인·수단을 고름) */ : `<select id="pHow" style="width:104px" aria-label="선결제 결제 방법"><option value="미지정">미지정</option><option>카드</option><option>입금</option></select><button class="btn grow" data-act="payNext" data-id="${esc(m.id)}">다음 등록분 미리 결제</button>`}<button class="btn grow" data-act="toggleDue" data-id="${esc(m.id)}">${m.due ? '미결제 해제' : '결제예정 표시'}</button></div></div>
   <div class="card"><h2>결제 내역</h2>${pays.length ? `<table class="tbl">${pays.slice(0, 6).map(p => `<tr><td>${md(p.date)}</td><td>${esc(p.how || '')}${p.next && p.how !== '선결제' ? ' · 선결제' : ''}${p.next && p.start ? ` (${md(p.start)} 시작)` : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table>` : '<p class="meta">아직 결제 기록이 없어요.</p>'}</div>`)}
   ${pan('note', `<div class="card"><label for="nTxt" style="margin-top:0">오늘 노트</label><input id="nTxt" placeholder="배운 것, 숙제"><div id="clipBox" data-mid="${esc(m.id)}">${clipBox(m)}</div><details class="fold" style="margin-top:12px"><summary>유튜브 등 영상 링크로 넣기</summary><label for="nVid">영상 링크</label><input id="nVid" placeholder="https://" inputmode="url"></details><button class="btn pri w" style="margin-top:12px" id="nSave" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button><p class="meta" id="mbNote" style="margin-bottom:0">${mvNote(m)}</p></div>
-  <div class="card"><h2>지난 노트</h2>${(m.notes || []).slice().reverse().map(n => `<div class="note"><b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}</div>`).join('') || '<p class="meta">아직 노트가 없어요.</p>'}</div>`)}
+  <div class="card"><h2>지난 노트</h2><div id="noteList" data-mid="${esc(m.id)}">${noteList(m)}</div></div>`)}
   ${pan('hist', histBlock(L.memberHist(S, m.id).slice(0, 30), '횟수 기록 <small>재등록·정산·조정·삭제·옮기기</small>') || '<div class="empty">아직 횟수 기록이 없어요.</div>')}
   ${pan('info', memberForm(m))}`;
   openSheet(m.name, h); mvLoad();
@@ -696,6 +696,7 @@ document.addEventListener('click', async e => {
     case 'clipPlay': return clipPlay();
     case 'clipShow': return clipShow(b);
     case 'clipDel': return clipDel(d.id, d.p);
+    case 'notePin': return notePin(d.id, +d.i, d.k);
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
     case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (clipBusy) return; const hasClip = clip?.mid === m.id; if (!t && !v && !hasClip) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); if (hasClip) return clipSave(m.id, t, v); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
     case 'reqOpen': openSheet('레슨 변경 신청', `<div id="rqList">${reqListHtml()}</div>`); return reqLoad(true);
@@ -796,7 +797,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v21';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v22';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1929,6 +1930,7 @@ async function mvLoad(force) {
 function mvFill() {
   const el = $('mbView'), m = el && mem(el.dataset.mid); if (!m) return;
   el.innerHTML = mvCard(m); if ($('mbNote')) $('mbNote').textContent = mvNote(m);
+  noteFill();                                      // 링크를 받아 온 뒤에야 회원에게 보이는 노트인지 안다
 }
 const mvNote = m => { const k = mvLinkOf(m.id); return k ? `${md(k.notesFrom)}부터 쓴 노트는 회원님 화면에도 보여요.` : ''; };
 function mvCard(m) {
@@ -2040,6 +2042,31 @@ async function clipSave(mid, t, v) {
   toast('노트와 영상을 저장했어요');
 }
 const clipBtn = c => `<div class="cv"><button class="btn w" data-act="clipShow" data-u="${esc(c)}">영상 보기</button></div>`;
+// ---------- 노트 고정 (n.pin) ----------
+// 노트에는 id가 없다. 화면을 그린 뒤 다른 기기 내용이 들어오면 순번이 밀리므로, 누를 때 내용(k)이 같은 노트인지 확인한다
+const PIN_MAX = 3;
+const noteKey = n => JSON.stringify([n.d, n.t || '', n.v || '', n.c?.p || '', !!n.pin]);
+const noteHidden = (n, m) => { const k = mvLinkOf(m.id); return !!k && n.d < k.notesFrom; };   // 링크를 만들기 전 노트라 회원에게 안 보임
+function noteList(m) {
+  const a = (m.notes || []).map((n, i) => [n, i]).reverse(), up = ([n]) => MV.pinned(n, TODAY);
+  const one = ([n, i]) => {
+    const on = MV.pinned(n, TODAY), can = MV.pinned({ ...n, pin: true }, TODAY), hid = noteHidden(n, m), u = CLIP.urlOf(n, TODAY);
+    const bt = on || (can && !hid) ? `<button class="btn" data-act="notePin" data-id="${esc(m.id)}" data-i="${i}" data-k="${esc(noteKey(n))}">${on ? '고정 풀기' : '맨 위에 고정'}</button>` : '';
+    const say = hid ? `링크를 만들기 전 노트라 회원님께는 안 보여요${on ? '' : ' · 고정할 수 없어요'}` : on && u ? (n.t || n.v ? '영상이 지워져도 나머지는 고정된 채 남아요.' : '영상이 지워지면 고정도 풀려요. 계속 보이게 하려면 영상 링크로 넣어 주세요.') : '';
+    return `<div class="note">${on ? '<div class="pin">📌 고정한 노트</div>' : ''}<b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}${say ? `<div class="meta">${say}</div>` : ''}${bt}</div>`;
+  };
+  return [...a.filter(up), ...a.filter(x => !up(x))].map(one).join('') || '<p class="meta">아직 노트가 없어요.</p>';
+}
+// 목록만 다시 그린다: 쓰고 있던 글과 고른 영상은 그대로. 목록에서 영상을 보는 중이면 건드리지 않는다
+function noteFill(force) { const el = $('noteList'), m = el && mem(el.dataset.mid); if (m && (force || !el.querySelector('video'))) el.innerHTML = noteList(m); }
+function notePin(mid, i, k) {
+  const m = mem(mid), a = m?.notes || [], n = a[i] && noteKey(a[i]) === k ? a[i] : a.find(x => noteKey(x) === k);
+  if (!n) { noteFill(true); return toast('그사이 노트가 바뀌었어요. 목록을 확인하고 다시 눌러 주세요'); }
+  if (MV.pinned(n, TODAY)) { delete n.pin; save(); noteFill(true); return toast('고정을 풀었어요'); }
+  if (noteHidden(n, m)) { noteFill(true); return toast('링크를 만들기 전 노트라 회원님께는 안 보여요'); }
+  if (a.filter(x => MV.pinned(x, TODAY)).length >= PIN_MAX) return toast(`${PIN_MAX}개까지 고정할 수 있어요. 다른 노트의 고정을 먼저 풀어 주세요.`);
+  n.pin = true; save(); noteFill(true); toast('맨 위에 고정했어요');
+}
 function clipOf(n, m) {
   if (!n.c) return ''; const u = CLIP.urlOf(n, TODAY);
   return u ? `${clipBtn(u)}<div class="row"><span class="meta grow">${md(n.c.x)}에 지워져요</span><button class="btn line" data-act="clipDel" data-id="${esc(m.id)}" data-p="${esc(n.c.p)}">영상 지우기</button></div>` : '<div class="meta">영상 보관 기간이 끝났어요</div>';
