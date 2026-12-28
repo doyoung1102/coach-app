@@ -72,15 +72,16 @@ const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}
 // ---------- 노트 댓글 ----------
 const canCm = n => !!(cms && view.cmt && n.k), cmsOf = k => cms.filter(c => c.k === k);
 const cAt = x => { const a = kst(Date.parse(x)); return `${+a.slice(5, 7)}/${+a.slice(8, 10)} ${a.slice(11, 16)}`; };
-const cRow = c => `<div class="c1"><div class="k"><span><b>${c.who === 'c' ? '코치님' : '나'}</b> ${cAt(c.at)}${c.nw ? '<span class="new">새 댓글</span>' : ''}</span>${c.who === 'm' ? `<button class="txt" data-act="cmDel" data-id="${esc(c.id)}">지우기</button>` : ''}</div><p>${esc(c.t)}</p></div>`;
+const MSG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg>';
+const cRow = c => `<div class="c1${c.who === 'm' ? ' me' : ''}"><small>${c.who === 'c' ? '코치님' : '나'} · ${cAt(c.at)}${c.nw ? '<span class="new">새 댓글</span>' : ''}</small><p>${esc(c.t)}</p>${c.who === 'm' ? `<button class="txt" data-act="cmDel" data-id="${esc(c.id)}">지우기</button>` : ''}</div>`;
 function cmHtml(k) {
   const a = cmsOf(k), old = a.slice(0, -3), last = a.slice(-3);
   return `${old.length ? `<details ${old.some(c => c.nw) ? 'open' : ''}><summary>이전 댓글 ${old.length}개 보기</summary>${old.map(cRow).join('')}</details>` : ''}${last.map(cRow).join('')}
-    ${cw?.k === k ? `<form data-form="cm"><label for="cmT">댓글</label><textarea id="cmT" maxlength="300" placeholder="궁금한 점이나 연습한 내용을 남겨 주세요"></textarea><div class="err" id="cmErr" role="alert"></div><button class="btn pri w">남기기</button><button type="button" class="txt" data-act="cmClose">그만두기</button></form>` : `<button class="btn w" data-act="cmOpen" data-k="${esc(k)}">댓글 쓰기</button>`}`;
+    ${cw?.k === k ? `<form data-form="cm"><label for="cmT">댓글</label><textarea id="cmT" maxlength="300" placeholder="궁금한 점이나 연습한 내용을 남겨 주세요"></textarea><div class="err" id="cmErr" role="alert"></div><button class="btn pri w">남기기</button><button type="button" class="txt" data-act="cmClose">그만두기</button></form>` : `<button class="btn${a.length ? ' pri' : ''} w" data-act="cmOpen" data-k="${esc(k)}">${MSG}댓글 쓰기</button>`}`;
 }
 const cmBox = k => `<div class="cm" data-k="${esc(k)}">${cmHtml(k)}</div>`;
 function cmFill(k) { for (const el of app.querySelectorAll('.cm')) if (el.dataset.k === k) el.innerHTML = cmHtml(k); }   // 그 노트의 댓글만 다시 그린다 (보던 영상은 그대로)
-const cmHome = () => { const n = cms && view.cmt ? cms.filter(c => c.nw && (view.notes || []).some(x => x.k === c.k && hasNote(x))).length : 0; return n ? `<div class="card"><b>코치님이 댓글을 남겼어요</b><button class="btn pri w" data-tab="note">새 댓글 ${n}개 보기</button></div>` : ''; };
+const cmHome = () => { const n = cms && view.cmt ? cms.filter(c => c.nw && (view.notes || []).some(x => x.k === c.k && hasNote(x))).length : 0; return n ? `<button class="cmbar" data-tab="note">${MSG}<span><b>코치님이 댓글을 남겼어요</b><small>새 댓글 ${n}개 보기</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>` : ''; };
 async function loadCms() {                         // 서버 준비 전이거나 실패하면 댓글 없이 보기만
   const n = seq, key = store.get(token); if (!key || !view?.cmt) { cms = null; return; }
   try { const r = await rpc('mv_comments', { p_key: key }); if (n === seq) cms = Array.isArray(r) ? r : null; } catch (e) { }

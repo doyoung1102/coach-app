@@ -149,7 +149,7 @@ let reqs = [], reqOn = false, reqAt = 0, reqNoAt = 0, reqBusy = false, reqGen = 
 let cmts = [], cmtOn = false, cmtAt = 0, cmtNoAt = 0, cmtGen = 0;   // 노트 댓글: 받은 목록, 서버가 준비됐는지
 const cmtDraft = new Map();                      // '회원|노트 번호' → { id, t, busy }. 쓰던 글. id는 쓰기 시작할 때 정해 실패해서 다시 보내도 같다
 const cmtNew = new Set(), cmtSent = new Set();   // 지금 창에서 "새 댓글"로 보일 것 / 본 것으로 보내는 중인 것
-let cmtShown = 0;
+let cmtShown = '';
 const reqMine = new Set();                       // 이 기기에서 승인했는데 서버 응답을 못 받은 신청
 let askDone = null;
 function ask(lines, { okLabel = '그래도 처리', fixLabel = '', title = '한 번 더 확인해 주세요' } = {}) {
@@ -171,7 +171,7 @@ const PCQ = matchMedia('(min-width:1024px)');
 const isPC = () => PCQ.matches;
 PCQ.addEventListener('change', () => render());
 const ico = p => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
-const IC = { l: ico('<path d="M15 5l-7 7 7 7"/>'), r: ico('<path d="M9 5l7 7-7 7"/>'), d: ico('<path d="M5 9l7 7 7-7"/>'), u: ico('<path d="M5 15l7-7 7 7"/>'), s: ico('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'), eye: ico('<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>') };
+const IC = { msg: ico('<path d="M4 5h16v11H10l-5 4v-4H4z"/>'), l: ico('<path d="M15 5l-7 7 7 7"/>'), r: ico('<path d="M9 5l7 7-7 7"/>'), d: ico('<path d="M5 9l7 7 7-7"/>'), u: ico('<path d="M5 15l7-7 7 7"/>'), s: ico('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'), eye: ico('<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>') };
 const LOGO = '<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="27" r="16" fill="#DDF04A"/><path d="M17 38L50 80L83 38" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const dayK = s => `${+s.slice(5, 7)}월 ${+s.slice(8)}일`;
 let showDone = false, skipLogin = false, moreView = null, quickAt = 0;
@@ -807,7 +807,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v23';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v24';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -2065,9 +2065,13 @@ async function cmtLoad(force) {
   cmtFill(); return true;
 }
 function cmtTodo() { return cmts.filter(c => c.nw && mem(c.mid)); }
-function cmtBar() { const n = cmtTodo().length; return n ? `<button class="btn ball w" id="cmBar" style="margin:0 0 12px" data-act="cmtOpen">새 댓글 ${n}개 확인하기</button>` : ''; }
+function cmtBar() { const n = cmtTodo().length; if (!n) return '';
+  const who = [...new Set(cmtTodo().reverse().map(c => c.mid))], nm = esc(mem(who[0]).name);
+  return `<button class="cmbar" id="cmBar" data-act="cmtOpen">${IC.msg}<span><b>새 댓글 ${n}개 확인하기</b><small>${who.length > 1 ? `${nm}님 외 ${who.length - 1}명이 남겼어요` : `${nm}님이 남겼어요`}</small></span>${IC.r}</button>`;
+}
+const cmtSig = () => cmtTodo().map(c => c.id).join();   // 개수가 같아도 남긴 분이 바뀌면 다시 그리게
 function cmtFill() {
-  const el = $('cmtList'), n = cmtTodo().length;
+  const el = $('cmtList'), n = cmtSig();
   if (el && $('sheet').classList.contains('open')) { el.innerHTML = cmtListHtml(); cmtWatch(); }
   noteFill();
   if (n !== cmtShown) { cmtShown = n; if (tab === 'today' && user) render(); }
@@ -2085,13 +2089,13 @@ async function cmtSeen() {
   try {
     await MV.seenComments(sb, ids); if (!EP.ok(ep)) return;
     cmtGen++; for (const c of cmts) if (ids.includes(c.id)) c.nw = false;
-    const n = cmtTodo().length; if (n !== cmtShown) { cmtShown = n; if (tab === 'today') render(); }   // 보고 있는 목록은 그대로 둔다
+    const n = cmtSig(); if (n !== cmtShown) { cmtShown = n; if (tab === 'today') render(); }   // 보고 있는 목록은 그대로 둔다
   } catch (e) { } finally { if (EP.ok(ep)) ids.forEach(id => cmtSent.delete(id)); }   // 못 적었으면 새 댓글로 남아 다음에 다시
 }
 function cmtLine(c) {
   if (c.nw) cmtNew.add(c.id);
   const nw = cmtNew.has(c.id), co = c.who === 'c';
-  return `<div class="cmt${co ? ' me' : ''}"${c.nw ? ` data-cnew="${esc(c.id)}"` : ''}><small>${co ? '코치' : '회원님'} · ${when(c.at)}${nw ? ' <b class="over">새 댓글</b>' : ''}</small><p>${esc(c.t)}</p>${co ? `<button class="btn line" data-act="cmtDel" data-id="${esc(c.id)}">지우기</button>` : ''}</div>`;
+  return `<div class="cmt${co ? ' me' : ''}"${c.nw ? ` data-cnew="${esc(c.id)}"` : ''}><small>${co ? '코치' : '회원님'} · ${when(c.at)}${nw ? ' <b class="nw">새 댓글</b>' : ''}</small><p>${esc(c.t)}</p>${co ? `<button class="btn line" data-act="cmtDel" data-id="${esc(c.id)}">지우기</button>` : ''}</div>`;
 }
 // 회원 화면에 나가는 노트 번호. 같은 번호의 노트가 둘이면 댓글은 먼저 나온 한 곳에만 보인다
 function cmtCtx(m) {
@@ -2103,7 +2107,7 @@ function cmtBox(n, m, cm) {
   const ls = cmts.filter(c => c.mid === m.id && c.k === k), can = cm.vis.has(k), dr = cmtDraft.get(m.id + '|' + k), a = `data-id="${esc(m.id)}" data-k="${esc(k)}"`;
   if (!ls.length && !can && !dr) return '';
   const ed = dr ? `<label for="cmtT-${esc(k)}">${ls.length ? '답글' : '댓글'}</label><textarea id="cmtT-${esc(k)}" ${a} data-cmt maxlength="300" ${dr.busy ? 'disabled' : ''} placeholder="회원님과 코치님만 볼 수 있어요">${esc(dr.t)}</textarea><div class="g2" style="margin-top:8px"><button class="btn pri" data-act="cmtSend" ${a} ${dr.busy ? 'disabled' : ''}>${dr.busy ? '보내는 중…' : '보내기'}</button><button class="btn" data-act="cmtStop" ${a} ${dr.busy ? 'disabled' : ''}>그만두기</button></div>`
-    : can ? `<button class="btn" style="margin-top:8px" data-act="cmtWrite" ${a}>${ls.length ? '답글 쓰기' : '댓글 쓰기'}</button>` : '<div class="meta">회원님 화면에 없는 노트라 댓글을 남길 수 없어요</div>';
+    : can ? `<button class="btn${ls.length ? ' pri w' : ''}" style="margin-top:8px" data-act="cmtWrite" ${a}>${IC.msg}${ls.length ? '답글 쓰기' : '댓글 쓰기'}</button>` : '<div class="meta">회원님 화면에 없는 노트라 댓글을 남길 수 없어요</div>';
   return `<div class="cmts" id="cmt-${esc(k)}">${ls.map(cmtLine).join('')}${ed}</div>`;
 }
 function cmtListHtml() {
@@ -2111,7 +2115,7 @@ function cmtListHtml() {
   if (!g.size) return '<div class="empty">새 댓글이 없어요.</div>';
   return [...g.values()].map(cs => {
     const m = mem(cs[0].mid), k = cs[0].k, n = (m.notes || []).find(x => MV.noteRef(x) === k), t = n ? n.t || (n.v ? '영상 링크' : '레슨 영상') : '';
-    return `<div class="card"><h2 style="margin-bottom:4px">${esc(m.name)}</h2><p class="meta" style="overflow-wrap:anywhere">${n ? `${md(n.d)} 노트 · ${esc(t.length > 60 ? t.slice(0, 60) + '…' : t)}` : '지운 노트에 남긴 댓글이에요'}</p>${cs.map(cmtLine).join('')}${n ? `<button class="btn w" style="margin-top:8px" data-act="cmtGo" data-id="${esc(m.id)}" data-k="${esc(k)}">노트에서 답글 쓰기</button>` : ''}</div>`;
+    return `<div class="card"><h2 style="margin-bottom:4px">${esc(m.name)}</h2><p class="meta" style="overflow-wrap:anywhere">${n ? `${md(n.d)} 노트 · ${esc(t.length > 60 ? t.slice(0, 60) + '…' : t)}` : '지운 노트에 남긴 댓글이에요'}</p>${cs.map(cmtLine).join('')}${n ? `<button class="btn pri w" style="margin-top:8px" data-act="cmtGo" data-id="${esc(m.id)}" data-k="${esc(k)}">노트에서 답글 쓰기</button>` : ''}</div>`;
   }).join('');
 }
 function cmtEdit(mid, k) { const x = mid + '|' + k, m = mem(mid); if (m && !cmtDraft.has(x) && cmtCtx(m).vis.has(k)) cmtDraft.set(x, { id: crypto.randomUUID(), t: '', busy: false }); }
