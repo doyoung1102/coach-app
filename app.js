@@ -146,6 +146,10 @@ async function markMany(ls, st, why, via) {
 // lines: 왜 확인하는지 (한 줄씩). 돌려주는 값: 'ok'(그래도 처리) / 'fix'(바로 고치러 가기) / 'cancel'
 // / 'reload'(다른 탭이 저장해 데이터를 새로 읽느라 닫힘: 아무것도 하지 않는다)
 let reqs = [], reqOn = false, reqAt = 0, reqNoAt = 0, reqBusy = false, reqGen = 0;   // 레슨 변경 신청: 받은 목록, 서버가 준비됐는지
+let cmts = [], cmtOn = false, cmtAt = 0, cmtNoAt = 0, cmtGen = 0;   // 노트 댓글: 받은 목록, 서버가 준비됐는지
+const cmtDraft = new Map();                      // '회원|노트 번호' → { id, t, busy }. 쓰던 글. id는 쓰기 시작할 때 정해 실패해서 다시 보내도 같다
+const cmtNew = new Set(), cmtSent = new Set();   // 지금 창에서 "새 댓글"로 보일 것 / 본 것으로 보내는 중인 것
+let cmtShown = 0;
 const reqMine = new Set();                       // 이 기기에서 승인했는데 서버 응답을 못 받은 신청
 let askDone = null;
 function ask(lines, { okLabel = '그래도 처리', fixLabel = '', title = '한 번 더 확인해 주세요' } = {}) {
@@ -255,11 +259,11 @@ function todayHtml() {
   const sum = !ls.length ? '레슨이 없어요' : plan.length ? `${plan.length}건 남았어요` : `${ls.length}건 모두 끝났어요`;
   const head = `<div class="hd"><div class="tt"><h1>${dayK(curDate)} ${isT || pc ? DAYS[wdOf(curDate)] + '요일' : `(${DAYS[wdOf(curDate)]})`}</h1><span>${sum}</span></div><button class="ib" data-day="-1" aria-label="이전 날">${IC.l}</button><button class="ib" data-day="1" aria-label="다음 날">${IC.r}</button>${isT ? '' : '<button class="btn" data-day="0">오늘</button>'}
   <span class="sp pc">${ls.length ? `${ls.length}건 중 ${fin.length}건 끝났어요` : ''}</span>${pc ? `${plan.length ? '<button class="btn" data-act="rainMenu">날씨 휴강</button>' : ''}<button class="btn pri" data-act="addLesson">레슨 추가</button>` : ''}</div>`;
-  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${careHtml()}${earnCardHtml()}</div></div>`;
+  if (pc) return head + `<div class="cols"><div>${nx ? nextHtml(nx) : ''}${listHtml(ls, l => lessonRow(l, true), '이날은 레슨이 없어요.')}${plan.length ? `<button class="btn" data-act="allOk">남은 ${plan.length}건 모두 진행</button>` : ''}</div><div>${reqBar()}${cmtBar()}${careHtml()}${earnCardHtml()}</div></div>`;
   const open = showDone || !plan.length, rest = plan.slice(1);
   const foldB = plan.length && fin.length ? `<button class="fold1" data-x="done" aria-expanded="${open}"><span>끝난 레슨 ${fin.length}건 ${open ? '접기' : '보기'}</span>${open ? IC.u : IC.d}</button>` : '';
   const list = rest.length || fin.length ? `<div class="list">${rest.map(l => lessonRow(l, true)).join('')}${foldB}${open ? fin.map(l => lessonRow(l, true)).join('') : ''}</div>` : !ls.length ? '<div class="empty">이날은 레슨이 없어요.</div>' : '';
-  return head + (nx ? nextHtml(nx) : '') + reqBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
+  return head + (nx ? nextHtml(nx) : '') + reqBar() + cmtBar() + list +   // 다음 레슨 카드 아래: 신청이 늦게 들어와도 "진행" 버튼 자리가 밀리지 않게
     (plan.length ? `<div class="row"><button class="btn grow" data-act="allOk">남은 ${plan.length}건 모두 진행</button><button class="btn" data-act="rainMenu">날씨 휴강</button></div>` : '') +
     `<div class="care"><button data-filter="renew">재등록 <b>${c.renew}</b></button><button data-filter="makeup">보강 <b>${c.makeup}</b></button><button data-filter="due">미결제 <b>${c.due}</b></button></div>
   <button class="btn w" data-act="addLesson" style="margin-bottom:12px">레슨 추가 (보강·원포인트)</button>${isT ? earnSlimHtml() : ''}`;
@@ -431,7 +435,7 @@ let memTab = 'sum', memId = null;
 const dotsHtml = m => { const t = +m.total || 0, a = Math.max(0, leftRaw(m)); return t && t <= 16 ? `<div class="dots" role="img" aria-label="${t}회 중 ${a}회 남음">${[...Array(t)].map((_, i) => `<i class="${i < a ? 'f' : ''}"></i>`).join('')}</div>` : ''; };
 function openMember(id, to) {
   const m = id ? mem(id) : null;
-  if (id !== memId) memTab = 'sum'; memId = id; if (to) memTab = to;
+  if (id !== memId) { memTab = 'sum'; cmtNew.clear(); } memId = id; if (to) memTab = to;
   if (!m) return openSheet('회원 추가', memberForm(null));
   const sl = S.slots.filter(s => s.mid === m.id);
   const pays = S.payments.filter(p => p.mid === m.id).sort((a, b) => b.date.localeCompare(a.date));
@@ -463,7 +467,7 @@ function openMember(id, to) {
   <div class="card"><h2>지난 노트</h2><div id="noteList" data-mid="${esc(m.id)}">${noteList(m)}</div></div>`)}
   ${pan('hist', histBlock(L.memberHist(S, m.id).slice(0, 30), '횟수 기록 <small>재등록·정산·조정·삭제·옮기기</small>') || '<div class="empty">아직 횟수 기록이 없어요.</div>')}
   ${pan('info', memberForm(m))}`;
-  openSheet(m.name, h); mvLoad();
+  openSheet(m.name, h); cmtWatch(); mvLoad();
 }
 function memberForm(m) {
   return `<label for="fName" style="margin-top:0">이름</label><input id="fName" value="${esc(m?.name || '')}">
@@ -696,6 +700,12 @@ document.addEventListener('click', async e => {
     case 'clipPlay': return clipPlay();
     case 'clipShow': return clipShow(b);
     case 'clipDel': return clipDel(d.id, d.p);
+    case 'cmtOpen': cmtNew.clear(); openSheet('새 댓글', `<div id="cmtList">${cmtListHtml()}</div>`); cmtWatch(); return cmtLoad(true);
+    case 'cmtGo': return cmtGo(d.id, d.k);
+    case 'cmtWrite': cmtEdit(d.id, d.k); noteFill(true); return $('cmt-' + d.k)?.querySelector('textarea')?.focus();
+    case 'cmtStop': cmtDraft.delete(d.id + '|' + d.k); return noteFill(true);
+    case 'cmtSend': return cmtSend(d.id, d.k);
+    case 'cmtDel': return cmtDel(d.id);
     case 'notePin': return notePin(d.id, +d.i, d.k);
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
     case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (clipBusy) return; const hasClip = clip?.mid === m.id; if (!t && !v && !hasClip) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); if (hasClip) return clipSave(m.id, t, v); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
@@ -706,7 +716,7 @@ document.addEventListener('click', async e => {
     case 'mvAgain': mvErr = ''; mvNoAt = 0; mvFill(); if (mvDue || mvLinks?.some(k => !k.on)) await mvPush(); return mvLoad(true);
     case 'mvMake': return mvMake(d.id);
     case 'mvReset': return mvDo(d.id, MV.resetPin, ['비밀번호를 초기화하면 같은 링크로 회원님이 새 비밀번호를 정해요.', '링크를 가진 다른 사람도 정할 수 있어요. 링크가 다른 사람에게 갔다면 초기화 대신 "새 링크"를 만들어 주세요.'], '비밀번호 초기화', '초기화했어요. 회원님이 같은 링크로 새 비밀번호를 정하면 돼요');
-    case 'mvCut': return mvDo(d.id, MV.cutLink, ['링크를 끊으면 회원님이 더 이상 볼 수 없어요.', '레슨 기록과 남은 횟수는 그대로예요. 다시 보여 주려면 새 링크를 만들어 보내면 돼요.'], '링크 끊기', '링크를 끊었어요');
+    case 'mvCut': return mvDo(d.id, MV.cutLink, ['링크를 끊으면 회원님이 더 이상 볼 수 없어요.', ...(cmtOn ? ['이 회원님과 주고받은 노트 댓글은 모두 지워지고 되돌릴 수 없어요.'] : []), '레슨 기록과 남은 횟수는 그대로예요. 다시 보여 주려면 새 링크를 만들어 보내면 돼요.'], '링크 끊기', '링크를 끊었어요');
     case 'memberCard': return showText('회원에게 보낼 문구', memberCard(mem(d.id)));
     case 'delMember': { if (!d.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 삭제'; return; } const m = mem(d.id), cs = (m.notes || []).filter(n => n.c).map(n => n.c.p); L.deleteMember(S, m); if (CLIP.ready(sb, user)) cs.forEach(p => CLIP.remove(sb, p).catch(() => { })); save(); closeSheet(); render(); return toast(`${m.name}님을 삭제했어요`); }
     case 'gMk': { const g = grp(d.g), p = g.people[+d.i]; const pend = gPeople(g).filter(x => pPending(g, x) > 0); if (pend.length < 2 && !d.sure) { b.dataset.sure = 1; b.textContent = '1명뿐 · 그래도 기록'; return; } p.mk = [...(p.mk || []), TODAY]; save(); render(); return openGroup(g.id); }
@@ -797,7 +807,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v22';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v23';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -925,6 +935,7 @@ function setUser(u) {
     pulledOK = false; blocked = null; conflict = null; acctCtx = null; fails = 0; lastPull = 0; srvData = null; lastSv = null; guestAsked = false; clearTimeout(pushT);
     mvSrc = null; mvLinks = null; mvErr = ''; mvDue = true; mvNoAt = 0; mvAt = 0; mvBusy = false;
     reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear();
+    cmts = []; cmtOn = false; cmtAt = 0; cmtNoAt = 0; cmtGen++; cmtDraft.clear(); cmtNew.clear(); cmtSent.clear();
   }
 }
 // 계정이 바뀌면 그 계정의 기기 데이터·동기화 정보·보관본으로 바꾼다 (앞 계정 데이터는 그 계정 키에 그대로 남음)
@@ -1097,7 +1108,7 @@ async function cloudPull(force) {
     if (error) throw error;
     pulledOK = true;
     await handleRow(row, ep);
-    if (EP.ok(ep)) reqLoad().then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
+    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
     return EP.ok(ep);
   })();
   pulling = me;
@@ -1819,7 +1830,7 @@ const mvReady = () => !!(sb && user) && acc().mode !== 'basic';
 async function mvPush() {
   if (!mvReady() || !mvSrc || Date.now() - mvNoAt < 600000) return null;
   const ep = EP.take(), src = mvSrc; mvDue = false;
-  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
+  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
   catch (e) { if (!EP.ok(ep)) return null; mvDue = true; if (e.code === 'NO_SQL') mvNoAt = Date.now(); else console.info('member view push failed', e.code || ''); return null; }
 }
 // ---------- 레슨 변경 신청 (docs/spec/member-request-handoff.md) ----------
@@ -1919,7 +1930,7 @@ function reqApply(r, pick) {                       // 기다리는 동안 S가 �
     save(); render();
   }, null, `${name} 시간 변경 취소. ${tell}`);
 }
-setInterval(() => { if (!document.hidden && reqOn) reqLoad(); }, 120000);
+setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); }, 120000);
 async function mvLoad(force) {
   if (!mvReady() || (!force && mvLinks && Date.now() - mvAt < 2000)) return;
   const ep = EP.take();
@@ -2042,23 +2053,112 @@ async function clipSave(mid, t, v) {
   toast('노트와 영상을 저장했어요');
 }
 const clipBtn = c => `<div class="cv"><button class="btn w" data-act="clipShow" data-u="${esc(c)}">영상 보기</button></div>`;
+// ---------- 노트 댓글 (docs/spec/member-comment-handoff.md) ----------
+// 댓글은 서버에만 있다(coach_state에 넣지 않음). 노트와는 번호(MV.noteRef)로 짝을 맞춘다. 내용·이름을 console에 찍지 않는다
+async function cmtLoad(force) {
+  if (!mvReady() || Date.now() - cmtNoAt < 600000 || (!force && Date.now() - cmtAt < 5000)) return false;
+  const ep = EP.take(), g = ++cmtGen; cmtAt = Date.now();
+  try {
+    const x = await MV.listComments(sb); if (!EP.ok(ep) || g !== cmtGen) return false;   // 그사이 쓰거나 지웠으면 늦게 온 목록은 버린다
+    cmts = x || []; if (!cmtOn) { cmtOn = true; mvDue = true; }   // 처음 성공: 회원 화면에 댓글이 보이게 한 번 더 올림
+  } catch (e) { if (!EP.ok(ep)) return false; if (e.code === 'NO_SQL') { cmtNoAt = Date.now(); cmtOn = false; cmts = []; } if (g === cmtGen) cmtFill(); return false; }
+  cmtFill(); return true;
+}
+function cmtTodo() { return cmts.filter(c => c.nw && mem(c.mid)); }
+function cmtBar() { const n = cmtTodo().length; return n ? `<button class="btn ball w" id="cmBar" style="margin:0 0 12px" data-act="cmtOpen">새 댓글 ${n}개 확인하기</button>` : ''; }
+function cmtFill() {
+  const el = $('cmtList'), n = cmtTodo().length;
+  if (el && $('sheet').classList.contains('open')) { el.innerHTML = cmtListHtml(); cmtWatch(); }
+  noteFill();
+  if (n !== cmtShown) { cmtShown = n; if (tab === 'today' && user) render(); }
+}
+// 화면에 실제로 보인 회원 댓글만 본 것으로 적는다 (다른 탭에 가려졌거나 아래쪽에 있어 안 보인 것은 새 댓글로 남음)
+let cmtSeenT = 0; const cmtSeenQ = new Set();
+const cmtIO = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(es => {
+  for (const e of es) if (e.isIntersecting && !document.hidden) { cmtIO.unobserve(e.target); cmtSeenQ.add(e.target.dataset.cnew); }
+  if (cmtSeenQ.size) { clearTimeout(cmtSeenT); cmtSeenT = setTimeout(cmtSeen, 600); }
+}, { threshold: .5 });
+function cmtWatch() { if (cmtIO) { cmtIO.disconnect(); document.querySelectorAll('[data-cnew]').forEach(x => cmtIO.observe(x)); } }
+async function cmtSeen() {
+  const ids = [...cmtSeenQ].filter(id => !cmtSent.has(id) && cmts.some(c => c.id === id && c.nw)); cmtSeenQ.clear(); if (!ids.length || !mvReady()) return;
+  const ep = EP.take(); ids.forEach(id => cmtSent.add(id));
+  try {
+    await MV.seenComments(sb, ids); if (!EP.ok(ep)) return;
+    cmtGen++; for (const c of cmts) if (ids.includes(c.id)) c.nw = false;
+    const n = cmtTodo().length; if (n !== cmtShown) { cmtShown = n; if (tab === 'today') render(); }   // 보고 있는 목록은 그대로 둔다
+  } catch (e) { } finally { if (EP.ok(ep)) ids.forEach(id => cmtSent.delete(id)); }   // 못 적었으면 새 댓글로 남아 다음에 다시
+}
+function cmtLine(c) {
+  if (c.nw) cmtNew.add(c.id);
+  const nw = cmtNew.has(c.id), co = c.who === 'c';
+  return `<div class="cmt${co ? ' me' : ''}"${c.nw ? ` data-cnew="${esc(c.id)}"` : ''}><small>${co ? '코치' : '회원님'} · ${when(c.at)}${nw ? ' <b class="over">새 댓글</b>' : ''}</small><p>${esc(c.t)}</p>${co ? `<button class="btn line" data-act="cmtDel" data-id="${esc(c.id)}">지우기</button>` : ''}</div>`;
+}
+// 회원 화면에 나가는 노트 번호. 같은 번호의 노트가 둘이면 댓글은 먼저 나온 한 곳에만 보인다
+function cmtCtx(m) {
+  const k = cmtOn && mvLinkOf(m.id), V = k && MV.buildView(S, m, { notesFrom: k.notesFrom, today: TODAY, cmt: true });
+  return { vis: new Set((V?.notes || []).map(n => n.k)), used: new Set() };
+}
+function cmtBox(n, m, cm) {
+  if (!cmtOn) return ''; const k = MV.noteRef(n); if (cm.used.has(k)) return ''; cm.used.add(k);
+  const ls = cmts.filter(c => c.mid === m.id && c.k === k), can = cm.vis.has(k), dr = cmtDraft.get(m.id + '|' + k), a = `data-id="${esc(m.id)}" data-k="${esc(k)}"`;
+  if (!ls.length && !can && !dr) return '';
+  const ed = dr ? `<label for="cmtT-${esc(k)}">${ls.length ? '답글' : '댓글'}</label><textarea id="cmtT-${esc(k)}" ${a} data-cmt maxlength="300" ${dr.busy ? 'disabled' : ''} placeholder="회원님과 코치님만 볼 수 있어요">${esc(dr.t)}</textarea><div class="g2" style="margin-top:8px"><button class="btn pri" data-act="cmtSend" ${a} ${dr.busy ? 'disabled' : ''}>${dr.busy ? '보내는 중…' : '보내기'}</button><button class="btn" data-act="cmtStop" ${a} ${dr.busy ? 'disabled' : ''}>그만두기</button></div>`
+    : can ? `<button class="btn" style="margin-top:8px" data-act="cmtWrite" ${a}>${ls.length ? '답글 쓰기' : '댓글 쓰기'}</button>` : '<div class="meta">회원님 화면에 없는 노트라 댓글을 남길 수 없어요</div>';
+  return `<div class="cmts" id="cmt-${esc(k)}">${ls.map(cmtLine).join('')}${ed}</div>`;
+}
+function cmtListHtml() {
+  const g = new Map(); for (const c of cmts) if ((c.nw || cmtNew.has(c.id)) && c.who === 'm' && mem(c.mid)) { const x = c.mid + '|' + c.k; g.set(x, [...(g.get(x) || []), c]); }
+  if (!g.size) return '<div class="empty">새 댓글이 없어요.</div>';
+  return [...g.values()].map(cs => {
+    const m = mem(cs[0].mid), k = cs[0].k, n = (m.notes || []).find(x => MV.noteRef(x) === k), t = n ? n.t || (n.v ? '영상 링크' : '레슨 영상') : '';
+    return `<div class="card"><h2 style="margin-bottom:4px">${esc(m.name)}</h2><p class="meta" style="overflow-wrap:anywhere">${n ? `${md(n.d)} 노트 · ${esc(t.length > 60 ? t.slice(0, 60) + '…' : t)}` : '지운 노트에 남긴 댓글이에요'}</p>${cs.map(cmtLine).join('')}${n ? `<button class="btn w" style="margin-top:8px" data-act="cmtGo" data-id="${esc(m.id)}" data-k="${esc(k)}">노트에서 답글 쓰기</button>` : ''}</div>`;
+  }).join('');
+}
+function cmtEdit(mid, k) { const x = mid + '|' + k, m = mem(mid); if (m && !cmtDraft.has(x) && cmtCtx(m).vis.has(k)) cmtDraft.set(x, { id: crypto.randomUUID(), t: '', busy: false }); }
+document.addEventListener('input', e => { const t = e.target; if (t.dataset?.cmt !== undefined) { const d = cmtDraft.get(t.dataset.id + '|' + t.dataset.k); if (d) d.t = t.value; } });
+// 새 댓글 목록 → 그 노트. 링크 정보를 아직 안 받았으면 받은 뒤에 답글 칸을 연다 (받아야 회원에게 보이는 노트인지 안다)
+async function cmtGo(mid, k) {
+  const ep = EP.take(), go = () => { cmtEdit(mid, k); noteFill(true); $('cmt-' + k)?.scrollIntoView({ block: 'center' }); };
+  openMember(mid, 'note'); go(); if (mvLinks) return;
+  await mvLoad(true); if (EP.ok(ep) && memId === mid && $('noteList')?.dataset.mid === mid && !cmtDraft.has(mid + '|' + k)) go();
+}
+async function cmtSend(mid, k) {
+  const x = mid + '|' + k, dr = cmtDraft.get(x), t = dr?.t.trim(); if (!dr || dr.busy) return;
+  if (!t) return toast('댓글을 적어 주세요');
+  if (!mvReady()) return toast('인터넷에 연결된 뒤 다시 눌러 주세요');
+  const ep = EP.take(); dr.busy = true; noteFill(true);
+  let st = 'net'; try { st = (await MV.addComment(sb, mid, dr.id, k, t))?.st; } catch (e) { }
+  if (!EP.ok(ep)) return;
+  if (st === 'ok') { cmtGen++; if (!cmts.some(c => c.id === dr.id)) cmts.push({ id: dr.id, mid, k, who: 'c', t, at: new Date().toISOString(), nw: false }); }
+  else if (st === 'net') { await cmtLoad(true); if (!EP.ok(ep)) return; if (cmts.some(c => c.id === dr.id)) st = 'ok'; }   // 응답만 못 받고 저장은 된 경우
+  dr.busy = false; if (st === 'ok') cmtDraft.delete(x);
+  noteFill(true); if (st === 'ok') cmtLoad(true);
+  toast(st === 'ok' ? '댓글을 남겼어요' : st === 'many' ? '이 노트에는 댓글을 더 남길 수 없어요 (100개까지)' : st === 'gone' ? (mem(mid) && cmtCtx(mem(mid)).vis.has(k) ? '노트가 아직 회원님 화면에 올라가는 중이에요. 잠시 뒤 다시 눌러 주세요' : '회원님 화면에 없는 노트라 댓글을 남길 수 없어요') : '댓글을 보내지 못했어요. 쓰던 글은 그대로 있으니 다시 눌러 주세요');
+}
+async function cmtDel(id) {
+  const ep = EP.take(); if (!mvReady()) return toast('인터넷에 연결된 뒤 다시 눌러 주세요');
+  if (await ask(['이 댓글을 지울까요? 회원님 화면에서도 사라지고 되돌릴 수 없어요.'], { okLabel: '댓글 지우기', title: '댓글 지우기' }) !== 'ok' || !EP.ok(ep)) return;
+  try { await MV.delComment(sb, id); } catch (e) { return EP.ok(ep) && toast('댓글을 지우지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요'); }
+  if (!EP.ok(ep)) return; cmtGen++; cmts = cmts.filter(c => c.id !== id); noteFill(true); toast('댓글을 지웠어요');
+}
 // ---------- 노트 고정 (n.pin) ----------
 // 노트에는 id가 없다. 화면을 그린 뒤 다른 기기 내용이 들어오면 순번이 밀리므로, 누를 때 내용(k)이 같은 노트인지 확인한다
 const PIN_MAX = 3;
 const noteKey = n => JSON.stringify([n.d, n.t || '', n.v || '', n.c?.p || '', !!n.pin]);
 const noteHidden = (n, m) => { const k = mvLinkOf(m.id); return !!k && n.d < k.notesFrom; };   // 링크를 만들기 전 노트라 회원에게 안 보임
 function noteList(m) {
-  const a = (m.notes || []).map((n, i) => [n, i]).reverse(), up = ([n]) => MV.pinned(n, TODAY);
+  const a = (m.notes || []).map((n, i) => [n, i]).reverse(), up = ([n]) => MV.pinned(n, TODAY), cm = cmtCtx(m);
   const one = ([n, i]) => {
     const on = MV.pinned(n, TODAY), can = MV.pinned({ ...n, pin: true }, TODAY), hid = noteHidden(n, m), u = CLIP.urlOf(n, TODAY);
     const bt = on || (can && !hid) ? `<button class="btn" data-act="notePin" data-id="${esc(m.id)}" data-i="${i}" data-k="${esc(noteKey(n))}">${on ? '고정 풀기' : '맨 위에 고정'}</button>` : '';
     const say = hid ? `링크를 만들기 전 노트라 회원님께는 안 보여요${on ? '' : ' · 고정할 수 없어요'}` : on && u ? (n.t || n.v ? '영상이 지워져도 나머지는 고정된 채 남아요.' : '영상이 지워지면 고정도 풀려요. 계속 보이게 하려면 영상 링크로 넣어 주세요.') : '';
-    return `<div class="note">${on ? '<div class="pin">📌 고정한 노트</div>' : ''}<b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}${say ? `<div class="meta">${say}</div>` : ''}${bt}</div>`;
+    return `<div class="note">${on ? '<div class="pin">📌 고정한 노트</div>' : ''}<b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}${say ? `<div class="meta">${say}</div>` : ''}${bt}${cmtBox(n, m, cm)}</div>`;
   };
   return [...a.filter(up), ...a.filter(x => !up(x))].map(one).join('') || '<p class="meta">아직 노트가 없어요.</p>';
 }
 // 목록만 다시 그린다: 쓰고 있던 글과 고른 영상은 그대로. 목록에서 영상을 보는 중이면 건드리지 않는다
-function noteFill(force) { const el = $('noteList'), m = el && mem(el.dataset.mid); if (m && (force || !el.querySelector('video'))) el.innerHTML = noteList(m); }
+// 댓글을 쓰는 중(글 칸에 커서)에도 건드리지 않는다: 한글을 조합하는 중에 칸이 바뀌면 글자가 깨진다
+function noteFill(force) { const el = $('noteList'), m = el && mem(el.dataset.mid); if (m && (force || !(el.querySelector('video') || el.querySelector('textarea:focus')))) { el.innerHTML = noteList(m); cmtWatch(); } }
 function notePin(mid, i, k) {
   const m = mem(mid), a = m?.notes || [], n = a[i] && noteKey(a[i]) === k ? a[i] : a.find(x => noteKey(x) === k);
   if (!n) { noteFill(true); return toast('그사이 노트가 바뀌었어요. 목록을 확인하고 다시 눌러 주세요'); }
@@ -2082,11 +2182,13 @@ function clipShow(b) {
 async function clipDel(mid, p) {
   const ep = EP.take();
   if (!CLIP.ready(sb, user)) return toast('인터넷에 연결된 뒤 다시 눌러 주세요');
-  if (await ask(['이 영상을 지울까요? 회원님 화면에서도 사라지고 되돌릴 수 없어요.', '노트에 적은 글은 그대로 남아요.'], { okLabel: '영상 지우기', title: '영상 지우기' }) !== 'ok' || !EP.ok(ep)) return;
+  const n0 = (mem(mid)?.notes || []).find(n => n.c?.p === p), lost = n0 && !n0.t && !n0.v && cmts.some(c => c.mid === mid && c.k === MV.noteRef(n0));
+  if (await ask(['이 영상을 지울까요? 회원님 화면에서도 사라지고 되돌릴 수 없어요.', lost ? '글이 없는 노트라 노트도 함께 없어지고, 여기에 남긴 댓글도 더는 볼 수 없어요.' : '노트에 적은 글은 그대로 남아요.'], { okLabel: '영상 지우기', title: '영상 지우기' }) !== 'ok' || !EP.ok(ep)) return;
   try { await CLIP.remove(sb, p); } catch (e) { return EP.ok(ep) && toast('영상을 지우지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요'); }
   if (!EP.ok(ep)) return; const m = mem(mid); if (!m) return;
-  m.notes = (m.notes || []).map(n => { if (n.c?.p !== p) return n; const { c, ...r } = n; return r; }).filter(n => n.t || n.v);
-  save(); if (memId === mid && $('sheet').classList.contains('open')) openMember(mid); toast('영상을 지웠어요');
+  // 지운 영상의 노트만 바꾼다: 글이 있으면 댓글이 따라가게 번호(k)를 적고, 글이 없으면 뺀다. 영상만 있는 다른 노트는 그대로
+  m.notes = (m.notes || []).flatMap(n => { if (n.c?.p !== p) return [n]; const { c, ...r } = n; return r.t || r.v ? [{ ...r, k: MV.noteRef(n) }] : []; });
+  save(); if (memId === mid && $('sheet').classList.contains('open')) { openMember(mid); cmtWatch(); } toast('영상을 지웠어요');
 }
 async function clipSweep() {                       // 하루 한 번
   if (!CLIP.ready(sb, user)) return; const k = 'coachClipSweep:' + user.id;

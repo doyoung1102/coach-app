@@ -1072,6 +1072,11 @@ test('노트: 영상 지우기 + 고정 → 영상은 지워지고 글은 고정
   const m = [nt(10, '글'), b[2]], t = [{ ...b[0], pin: true }, { ...b[1], pin: true }, { ...b[2], pin: true }];
   assert.deepEqual(bothWays(b, m, t), [nt(10, '글', { pin: true }), { ...b[2], pin: true }]);
 });
+test('노트: 영상을 지우며 적은 댓글 번호(k)는 다른 기기의 고정과 합쳐도 남는다', () => {
+  const b = [{ d: '2026-12-01', t: '백핸드', v: '', c: { p: 'u/1.mp4', u: 'https://x.test/1', x: '2026-12-31' } }];
+  const [o] = bothWays(b, [{ d: '2026-12-01', t: '백핸드', v: '', k: 'nabc' }], [{ ...b[0], pin: true }]);
+  assert.equal(o.k, 'nabc'); assert.equal(o.pin, true); assert.equal(o.c, undefined);
+});
 test('노트: 같은 내용이 여러 개면 개수대로, 고정 풀기는 바꾼 쪽대로', () => {
   const b = [nt(10, '같음'), nt(10, '같음'), nt(11, '고정', { pin: true })];
   assert.deepEqual(bothWays(b, [b[0], { ...b[1], pin: true }, b[2]], [...b.slice(0, 2), nt(11, '고정'), nt(12, '같음')]), [b[0], { ...b[1], pin: true }, nt(11, '고정'), nt(12, '같음')]);

@@ -17,6 +17,7 @@ const store = {
   last(t) { try { if (t) localStorage.setItem(LAST, t); return localStorage.getItem(LAST) || ''; } catch (e) { return ''; } },   // 마지막에 본 링크 (바탕화면 앱은 이것을 연다)
 };
 let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
+let cms = null, cw = null;                         // cms: 노트 댓글(null이면 댓글 기능 없음), cw: 댓글 쓰는 중 { k, id }
 let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
 
 async function rpc(fn, args) {
@@ -58,7 +59,7 @@ function pinAsk() {
 
 const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
 const hasNote = n => !!n.t || /^https:\/\//.test(n.v || '') || (/^https:\/\//.test(n.c || '') && n.cx > today());   // 영상이 지워져 보여 줄 것이 없는 노트는 뺀다
-const noteCard = n => `<div class="card"><div class="k"><span>${n.pin ? '<span class="pin">📌 고정한 노트</span>' : '레슨 노트'}</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}</div>`;
+const noteCard = (n, extra = '') => `<div class="card"><div class="k"><span>${n.pin ? '<span class="pin">📌 고정한 노트</span>' : '레슨 노트'}</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}${extra}</div>`;
 function clipShow(b) {
   const box = b.parentElement, v = document.createElement('video'), s = document.createElement('button');
   Object.assign(v, { className: 'clip', src: b.dataset.u, poster: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', controls: true, muted: true, loop: true, playsInline: true });
@@ -68,6 +69,47 @@ function clipShow(b) {
   box.replaceChildren(v, s); v.play().catch(() => { });
 }
 const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}</span>`);
+// ---------- 노트 댓글 ----------
+const canCm = n => !!(cms && view.cmt && n.k), cmsOf = k => cms.filter(c => c.k === k);
+const cAt = x => { const a = kst(Date.parse(x)); return `${+a.slice(5, 7)}/${+a.slice(8, 10)} ${a.slice(11, 16)}`; };
+const cRow = c => `<div class="c1"><div class="k"><span><b>${c.who === 'c' ? '코치님' : '나'}</b> ${cAt(c.at)}${c.nw ? '<span class="new">새 댓글</span>' : ''}</span>${c.who === 'm' ? `<button class="txt" data-act="cmDel" data-id="${esc(c.id)}">지우기</button>` : ''}</div><p>${esc(c.t)}</p></div>`;
+function cmHtml(k) {
+  const a = cmsOf(k), old = a.slice(0, -3), last = a.slice(-3);
+  return `${old.length ? `<details ${old.some(c => c.nw) ? 'open' : ''}><summary>이전 댓글 ${old.length}개 보기</summary>${old.map(cRow).join('')}</details>` : ''}${last.map(cRow).join('')}
+    ${cw?.k === k ? `<form data-form="cm"><label for="cmT">댓글</label><textarea id="cmT" maxlength="300" placeholder="궁금한 점이나 연습한 내용을 남겨 주세요"></textarea><div class="err" id="cmErr" role="alert"></div><button class="btn pri w">남기기</button><button type="button" class="txt" data-act="cmClose">그만두기</button></form>` : `<button class="btn w" data-act="cmOpen" data-k="${esc(k)}">댓글 쓰기</button>`}`;
+}
+const cmBox = k => `<div class="cm" data-k="${esc(k)}">${cmHtml(k)}</div>`;
+function cmFill(k) { for (const el of app.querySelectorAll('.cm')) if (el.dataset.k === k) el.innerHTML = cmHtml(k); }   // 그 노트의 댓글만 다시 그린다 (보던 영상은 그대로)
+const cmHome = () => { const n = cms && view.cmt ? cms.filter(c => c.nw && (view.notes || []).some(x => x.k === c.k && hasNote(x))).length : 0; return n ? `<div class="card"><b>코치님이 댓글을 남겼어요</b><button class="btn pri w" data-tab="note">새 댓글 ${n}개 보기</button></div>` : ''; };
+async function loadCms() {                         // 서버 준비 전이거나 실패하면 댓글 없이 보기만
+  const n = seq, key = store.get(token); if (!key || !view?.cmt) { cms = null; return; }
+  try { const r = await rpc('mv_comments', { p_key: key }); if (n === seq) cms = Array.isArray(r) ? r : null; } catch (e) { }
+}
+function cmSeen() {                                // 노트 화면에 실제로 보인 것만 본 것으로. "새 댓글" 표시는 다음에 그릴 때 사라진다
+  const on = new Set([...app.querySelectorAll('.cm')].map(x => x.dataset.k)), ids = (cms || []).filter(c => c.nw && on.has(c.k)).map(c => c.id); if (!ids.length) return;
+  cms = cms.map(c => ids.includes(c.id) ? { ...c, nw: false } : c);
+  rpc('mv_comment_seen', { p_key: store.get(token), p_ids: ids }).catch(() => { });
+}
+const newId = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128; return [...b].map((x, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + x.toString(16).padStart(2, '0')).join(''); };
+const CERR = { empty: '댓글을 적어 주세요.', gone: '지금은 이 노트에 댓글을 남길 수 없어요. 화면을 다시 열어 확인해 주세요.', many: '지금은 더 남길 수 없어요. 코치님께 직접 연락해 주세요.' };
+async function cmSend(f) {
+  const t = document.getElementById('cmT').value.trim(), err = document.getElementById('cmErr'), btn = f.querySelector('.pri'), n = seq, w = cw;
+  err.textContent = ''; if (!t) return void (err.textContent = CERR.empty);
+  btn.disabled = true;
+  try {
+    const r = await rpc('mv_comment_add', { p_key: store.get(token), p_id: w.id, p_k: w.k, p_body: t }); if (n !== seq) return;
+    if (r.st === 'bad') return boot();
+    if (r.st === 'ok') { await loadCms(); if (n !== seq) return; if (cms && !cms.some(c => c.id === w.id)) cms.push({ id: w.id, k: w.k, who: 'm', t, at: new Date().toISOString(), nw: false }); if (cw === w) cw = null; cmFill(w.k); return; }
+    err.textContent = CERR[r.st] || '남기지 못했어요. 다시 시도해 주세요.';
+  } catch (x) { if (n === seq) err.textContent = '연결하지 못했어요. 다시 눌러 주세요.'; }   // 같은 id로 다시 보내므로 두 번 남지 않는다
+  btn.disabled = false;
+}
+async function cmDel(b) {
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '한 번 더 누르면 지워요'; return; }
+  const n = seq, c = cms?.find(x => x.id === b.dataset.id); if (!c) return; b.disabled = true;
+  try { await rpc('mv_comment_del', { p_key: store.get(token), p_id: c.id }); if (n !== seq || !cms) return; cms = cms.filter(x => x.id !== c.id); if (cw?.k !== c.k) cmFill(c.k); else b.closest('.c1').remove(); }
+  catch (x) { b.disabled = false; b.textContent = '연결하지 못했어요. 다시 누르기'; }
+}
 // ---------- 바탕화면에 추가 ----------
 // 안드로이드: member.webmanifest를 붙이면 크롬이 추가 창(beforeinstallprompt)을 열게 해 준다. 앱은 # 없이 열리고 이 기기에 남은 마지막 링크(LAST)를 쓴다.
 //   링크 값을 manifest에 넣지 않는다 (앱을 만들 때 구글 서버로 나간다)
@@ -168,29 +210,29 @@ function draw() {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
       <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
-      ${instCard()}
+      ${cmHome()}${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
-      ${notes[0] ? noteCard(notes[0]) : ''}
+      ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
       ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}${foot}
       ${instOff() && instCan() ? '<button class="txt" data-act="instOpen">바탕화면에 추가</button>' : ''}<button class="txt" data-act="out">이 기기에서 나가기</button>`,
     log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l, reqBtn(l))).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
       <h2>이번 등록분</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : '<div class="empty">아직 지난 레슨이 없어요</div>'}${foot}`,
-    note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${[...notes.filter(n => n.pin), ...notes.filter(n => !n.pin)].map(noteCard).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
+    note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${[...notes.filter(n => n.pin), ...notes.filter(n => !n.pin)].map((n, i, a) => noteCard(n, canCm(n) && a.findIndex(x => x.k === n.k) === i ? cmBox(n.k) : '')).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
   };
   app.className = 'in'; nav.hidden = false;
-  app.innerHTML = H[tab](); msg = '';
+  app.innerHTML = H[tab](); msg = ''; if (tab === 'note') cmSeen();
   for (const b of nav.querySelectorAll('button')) b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
 }
 
 // ---------- 흐름 ----------
 async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; if (!view.req) reqs = null; else await loadReqs(); if (n === seq && view && !form) draw(); return; }
+  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms()]); if (n === seq && view && !form && !cw) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
-  token = location.hash.slice(1) || store.last(); view = null; reqs = null; form = null; msg = ''; tab = 'home';
+  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; form = null; cw = null; msg = ''; tab = 'home';
   if (!token) return G.none();
   if (!location.hash) history.replaceState(null, '', '#' + token);   // 아이폰 홈 화면과 '다른 브라우저로 열기'는 이 주소를 그대로 쓴다
   try {
@@ -205,14 +247,15 @@ async function boot() {
   } catch (e) { if (n === seq) G.net(); }
 }
 async function refresh() {                         // 다시 화면으로 돌아왔을 때 새 내용으로. 실패하면 보던 화면 그대로(기준 시각이 보임)
-  if (form) return;                                // 신청을 쓰는 중에는 화면을 바꾸지 않는다
+  if (form || cw) return;                          // 신청이나 댓글을 쓰는 중에는 화면을 바꾸지 않는다
   const key = view && store.get(token), n = seq; if (!key) return;
-  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view || form) return; if (r.st === 'bad') return boot(); show(r); } catch (e) { }
+  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view || form || cw) return; if (r.st === 'bad') return boot(); show(r); } catch (e) { }
 }
 
 document.addEventListener('submit', async e => {
   e.preventDefault();
   if (e.target.dataset.form === 'req') return sendReq(e.target);
+  if (e.target.dataset.form === 'cm') return cmSend(e.target);
   const f = e.target, err = document.getElementById('err'), btn = f.querySelector('button'), n = seq;
   const p = document.getElementById('p1').value, p2 = document.getElementById('p2');
   err.textContent = '';
@@ -230,9 +273,12 @@ document.addEventListener('submit', async e => {
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.tab && view) { form = null; tab = b.dataset.tab; draw(); scrollTo(0, 0); }
+  if (b.dataset.tab && view) { form = null; cw = null; tab = b.dataset.tab; draw(); scrollTo(0, 0); }
   else if (b.dataset.act === 'retry') boot();
   else if (b.dataset.act === 'clip') clipShow(b);
+  else if (b.dataset.act === 'cmOpen') { const p = cw?.k; cw = { k: b.dataset.k, id: newId() }; if (p) cmFill(p); cmFill(cw.k); document.getElementById('cmT')?.focus(); }
+  else if (b.dataset.act === 'cmClose') { const k = cw?.k; cw = null; if (k) cmFill(k); }
+  else if (b.dataset.act === 'cmDel') cmDel(b);
   else if (b.dataset.act === 'instGo') instGo();
   else if (b.dataset.act === 'instOut') location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
   else if (b.dataset.act === 'instLater') { instSet(true); instHelp = false; draw(); }

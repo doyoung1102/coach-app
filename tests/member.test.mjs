@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../logic.js';
-import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState } from '../member-share.js';
+import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState, noteRef } from '../member-share.js';
 
 const S = () => ({
   coach: '김코치', venue: { name: '가상 테니스장' }, products: [], slots: [], groups: [], hist: [],
@@ -63,4 +63,12 @@ test('고정한 노트: 30개보다 오래돼도 보내고, 시작일 전이거�
   s.members[0].notes = [{ d: '2026-09-30', t: '시작일 전', pin: true }, { d: day(0), t: '고정', pin: true, 비밀: 1 }, { d: day(1), t: '', c: { p: 'x', u: 'https://ex.com/c', x: '2026-11-01' }, pin: true }, ...Array.from({ length: 35 }, (_, i) => ({ d: day(i + 2), t: 'n' + i }))];
   const n = buildView(s, s.members[0], o).notes;
   assert.equal(n.length, 31); assert.deepEqual(n.at(-1), { pin: true, d: day(0), t: '고정', v: '' }); assert.equal(n[0].t, 'n34'); assert.equal(n.filter(x => x.pin).length, 1);
+});
+
+test('노트 번호: 켜졌을 때만 보내고, 고정해도 같고, 영상을 지울 때 적어 둔 번호를 이어 쓴다', () => {
+  const s = S(), m = s.members[0], n = { d: '2026-12-23', t: '글', v: '', c: { p: 'a/1.mp4', u: 'https://ex.com/1', x: '2027-01-20' } }; m.notes = [n];
+  const get = cmt => buildView(s, m, { ...opt, cmt }); assert.equal('k' in get(false).notes[0], false); assert.equal('cmt' in get(false), false);
+  const k = get(true).notes[0].k; assert.match(k, /^n[0-9a-z]+$/); assert.equal(get(true).cmt, true); assert.equal(noteRef({ ...n, pin: true }), k);
+  const { c, ...cut } = n; assert.notEqual(noteRef(cut), k); assert.equal(noteRef({ ...cut, k }), k);
+  const seen = new Set(); for (let i = 0; i < 20000; i++) seen.add(noteRef({ d: '2026-12-23', t: 'x' + i })); assert.equal(seen.size, 20000);
 });
