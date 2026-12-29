@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../logic.js';
-import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState, listAnswers, noteRef } from '../member-share.js';
+import { buildView, buildItems, linkUrl, pushViews, listLinks, requestState, listAnswers, listRenews, noteRef } from '../member-share.js';
 
 const S = () => ({
   coach: '김코치', venue: { name: '가상 테니스장' }, products: [], slots: [], groups: [], hist: [],
@@ -88,4 +88,27 @@ test('공휴일: pushViews가 hol을 전하고, 답 목록은 SQL 실행 전이�
   await pushViews(sb, s, 3, opt.today, false, false, true); assert.equal(got.p_items[0].data.hol, true); assert.equal(got.p_items[0].data.next[0].h.a, 'ask');
   await pushViews(sb, s, 3, opt.today, true, true); assert.ok(!('hol' in got.p_items[0].data));
   await assert.rejects(listAnswers({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), { code: 'NO_SQL' });
+});
+
+// ---------- 재등록 의사 (docs/spec/stage3b.md) ----------
+const RS = (left, rn, o = {}) => { const s = S(), m = s.members[0]; s.rnAt = '2026-12-01'; m.carry = 0; m.base = 8 - 2 - left; if (rn) m.rn = { s: m.since, ...rn }; Object.assign(m, o); return s; };   // 차감 2회(l1·l3) + base
+const rnv = (s, o = {}) => buildView(s, s.members[0], { ...opt, rn: true, ...o });
+test('재등록: 꺼져 있거나 물어볼 때가 아니면 지금과 완전히 같음', () => {
+  for (const s of [RS(1), RS(0)]) { const base = JSON.stringify(buildView(s, s.members[0], opt)); assert.ok(!base.includes('"rn"')); assert.equal(JSON.stringify(rnv(s, { rn: false })), base); }
+  const s = RS(2); assert.equal(JSON.stringify(rnv(s)), JSON.stringify(buildView(s, s.members[0], opt)));
+  assert.ok(!('rn' in rnv(RS(1, null, { rest: '보류' })))); assert.equal(rnv(RS(1, null, { rest: '종료' })), null);
+});
+test('재등록: 물어보는 중·확정·기간을 보내고, 무엇으로 확정했는지는 보내지 않음', () => {
+  const s1 = '2026-12-01';
+  assert.deepEqual(rnv(RS(1)).rn, { s: s1, a: 'ask' }); assert.deepEqual(rnv(RS(1, { a: 'think' })).rn, { s: s1, a: 'ask' });
+  for (const left of [1, 0]) for (const a of ['go', 'stop']) assert.deepEqual(rnv(RS(left, { a })).rn, { s: s1, a: 'ok' });
+  assert.deepEqual(rnv(RS(0)).rn, { s: s1, a: 'ask', until: '2026-12-24' }); assert.deepEqual(rnv(RS(0), { today: '2026-12-30' }).rn.until, '2026-12-24');
+  assert.equal(rnv(RS(0, { a: 'think', u: '2027-01-05' })).rn.until, '2027-01-05');
+  assert.deepEqual(rnv(RS(1, { a: 'go', s: '2026-10-01' })).rn, { s: s1, a: 'ask' });
+});
+test('재등록: pushViews가 rn을 맨 뒤로 전하고, 답 목록은 SQL 실행 전이면 NO_SQL', async () => {
+  const s = RS(1); let got; const sb = { rpc: async (f, a) => { if (f === 'mv_push') got = a; return { data: f === 'mv_list' ? [{ mid: 'm1', notesFrom: '2026-12-01' }] : 1 }; } };
+  await pushViews(sb, s, 3, opt.today, true, true, true, true); assert.equal(got.p_items[0].data.rn.a, 'ask');
+  await pushViews(sb, s, 3, opt.today, true, true, true); assert.ok(!('rn' in got.p_items[0].data));
+  await assert.rejects(listRenews({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), { code: 'NO_SQL' });
 });

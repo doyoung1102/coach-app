@@ -2,7 +2,7 @@
 // 원칙: 회원에게 보낼 칸은 여기서 하나하나 골라 담는다(회원 기록을 통째로 넘기지 않는다). 남은 횟수는 logic.js 계산을 그대로 쓴다.
 // 이름·링크 값을 console에 찍지 않는다.
 
-import { leftOf, inCur, isEnd, numOf } from './logic.js';
+import { leftOf, inCur, isEnd, numOf, rnState } from './logic.js';
 import { urlOf } from './clip.js';
 
 const at = l => l.date + l.time;
@@ -24,12 +24,19 @@ export function noteRef(n) {
 // req: 변경 신청을 받는지 (서버 준비가 됐고 코치 앱에 승인 화면이 있을 때만 true → 회원 화면에 신청 버튼이 보임)
 // hol: 공휴일에 레슨할지 물어보는지 (서버 준비가 됐을 때만 true → 코치가 물어보거나 확정한 레슨에 h를 붙인다, docs/spec/holiday-ask.md)
 const holOf = l => l.hq && l.hq.d === l.date && ['ask', 'go'].includes(l.hq.a) ? { a: l.hq.a, n: String(l.hq.n || '') } : null;   // 레슨을 옮기면 무시
-export function buildView(S, m, { notesFrom, today, req, cmt, hol }) {
+// rn: 재등록 의사를 물어보는지 (서버 준비가 됐고 코치가 설정을 켰을 때만 true, docs/spec/stage3b.md)
+//   s: 어느 등록분인지, a: 'ask' 물어보는 중 | 'ok' 코치가 확정함, until: 이날까지 답할 수 있음(마지막 회차 뒤에만)
+//   무엇으로 확정했는지는 보내지 않는다. 기간이 지났는지는 회원 화면과 서버가 한국 날짜로 직접 본다
+function rnOut(S, m, today) {
+  const x = rnState(S, m, today); if (!x) return null;
+  return { s: String(m.since || ''), a: x.a === 'go' || x.a === 'stop' ? 'ok' : 'ask', ...(x.k === 'hold' ? { until: x.until } : {}) };
+}
+export function buildView(S, m, { notesFrom, today, req, cmt, hol, rn }) {
   if (!m || isEnd(m)) return null;
   const mine = S.lessons.filter(l => l.mid === m.id);
-  const total = +m.total || 0, left = leftOf(S, m);
+  const total = +m.total || 0, left = leftOf(S, m), rv = rn ? rnOut(S, m, today) : null;
   return {
-    v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), ...(hol ? { hol: true } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
+    v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), ...(hol ? { hol: true } : {}), ...(rv ? { rn: rv } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
     total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12)
       .map(l => { const h = hol ? holOf(l) : null; return { ...(req || h ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup', ...(h ? { h } : {}) }; }),
@@ -41,9 +48,9 @@ export function buildView(S, m, { notesFrom, today, req, cmt, hol }) {
 }
 
 // 링크를 만든 회원들 것만 (links: listLinks 결과). 삭제한 회원은 빼면 서버가 줄을 지운다
-export const buildItems = (S, links, today, req, cmt, hol) => links.flatMap(k => {
+export const buildItems = (S, links, today, req, cmt, hol, rn) => links.flatMap(k => {
   const m = S.members.find(x => x.id === k.mid);
-  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today, req, cmt, hol }) }] : [];
+  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn }) }] : [];
 });
 
 // ---------- 서버 호출 (sb: 로그인한 supabase 클라이언트) ----------
@@ -62,10 +69,10 @@ export const inviteText = (S, m, url) => `${m.name}님, 남은 레슨과 다음 
 
 // 저장(save_coach_state)이 성공한 직후에만 부른다. snap: 방금 저장한 내용, version: 그때 받은 버전
 // 돌려주는 값: 바뀐 회원 수, -1(그사이 버전이 바뀜 → 다음 저장 때 다시)
-export async function pushViews(sb, snap, version, today, req, cmt, hol) {
+export async function pushViews(sb, snap, version, today, req, cmt, hol, rn) {
   const links = await listLinks(sb);
   if (!links.length) return 0;
-  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol) });
+  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol, rn) });
 }
 
 // ---------- 레슨 변경 신청 (supabase-member-request.sql) ----------
@@ -93,3 +100,8 @@ export const seenComments = (sb, ids) => rpc(sb, 'mv_cmt_seen', { p_ids: ids });
 // ---------- 공휴일 레슨 여부 (supabase-member-holiday.sql) ----------
 // [{ mid, lid, d, t, ans: 'go'할게요|'off'쉴게요, at }] 오늘 이후 레슨만. 레슨의 날짜·시각이 d, t와 같을 때만 그 레슨의 답이다
 export const listAnswers = sb => rpc(sb, 'mv_ans_list');
+
+// ---------- 재등록 의사 (supabase-member-renew.sql) ----------
+// [{ mid, s: 어느 등록분(그때의 since), ans: 'go' 이어서|'stop' 이번까지만|'think' 고민 중, at }]
+// r.mid === m.id && r.s === (m.since || '')일 때만 그 회원의 지금 답이다. 답만으로는 일정·횟수·결제가 바뀌지 않는다
+export const listRenews = sb => rpc(sb, 'mv_renew_list');

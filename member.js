@@ -19,6 +19,7 @@ const store = {
 let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
 let cms = null, cw = null;                         // cms: 노트 댓글(null이면 댓글 기능 없음), cw: 댓글 쓰는 중 { k, id }
 let ans = null, ansGen = 0, ansBusy = '', ansErr = {};   // ans: 공휴일 답(null이면 아직 못 받음), ansBusy: 답을 보내는 중인 레슨 id
+let ren, renGen = 0, renBusy = '', renErr = '';     // ren: 재등록 답 { s, ans }(undefined면 아직 못 받음, null이면 답 안 함), renBusy: 보내는 중인 답
 let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
 
 async function rpc(fn, args) {
@@ -144,6 +145,37 @@ async function holSend(b) {
   holFill();
   if (st === 'gone' && tab === 'home') { msg = '그사이 코치님이 확정했거나 일정이 바뀌었어요. 지금 일정을 확인해 주세요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }   // 새 일정을 받으면 맨 위에 안내가 보이고, 못 받으면 카드의 안내가 남는다
 }
+// ---------- 재등록 의사 (docs/spec/stage3b.md) ----------
+// 답만으로는 일정·횟수·결제가 바뀌지 않는다. 코치가 확정하면 rn.a가 'ok'가 된다 (무엇으로 확정했는지는 오지 않는다)
+const RN = { go: '이어서 할게요', stop: '이번까지만 할게요', think: '아직 고민 중이에요' };
+const renNow = () => ren === null ? null : ren && ren.s === view.rn.s ? ren : undefined;   // 등록분이 바뀌었으면 옛 답은 쓰지 않는다
+function rnHtml() {
+  const q = view.rn, a = renNow();
+  if (q.a !== 'ask') return '<p class="k">다음 등록</p><b>코치님이 확인했어요</b>';
+  if (q.until && q.until < today()) return '<p class="k">다음 등록</p><b>신청 기간이 지났어요</b><p>코치님께 직접 연락해 주세요.</p>';
+  const bt = v => `<button class="btn pick w" data-act="rn" data-v="${v}" aria-pressed="${a?.ans === v}" ${renBusy ? 'disabled' : ''}>${a?.ans === v ? '✓ ' : ''}${RN[v]}</button>`;
+  return `<b>다음 등록도 이어서 하시나요?</b><p class="k">${+view.left ? '이번 등록분이 1회 남았어요' : '이번 등록분을 모두 마쳤어요'}</p>${q.until ? `<p>${long(q.until)}까지 답해 주세요.</p>` : ''}${a === undefined ? '<p>고르신 답을 불러오지 못했어요. 잠시 뒤 화면을 다시 열어 주세요.</p>'
+    : `${Object.keys(RN).map(bt).join('')}<p role="status">${a && Object.hasOwn(RN, a.ans) ? `"${RN[a.ans]}"로 답하셨어요. 코치님이 확인하기 전까지 바꿀 수 있어요.` : '답하셔도 일정이나 결제가 바로 바뀌지 않아요.'}</p><div class="err" role="alert">${renErr}</div>`}`;
+}
+const rnCard = () => view.rn ? `<div class="card hol" id="rn">${rnHtml()}</div>` : '';
+function rnFill() { const el = document.getElementById('rn'); if (el && view?.rn) el.innerHTML = rnHtml(); }
+async function loadRen() {
+  const n = seq, g = renGen, key = store.get(token); if (!key || !view?.rn) { ren = undefined; return; }
+  try { const r = await rpc('mv_renew_get', { p_key: key }); if (n === seq && g === renGen) { ren = r || null; renErr = ''; } } catch (e) { }   // 그사이 답을 골랐으면 늦게 온 것은 버린다
+}
+async function rnSend(b) {
+  const v = b.dataset.v, s = view?.rn?.s, n = seq; if (!view?.rn || renBusy || renNow() === undefined || renNow()?.ans === v) return;
+  renBusy = v; renErr = ''; renGen++; rnFill(); let st = 'net';
+  try { st = (await rpc('mv_renew', { p_key: store.get(token), p_s: s, p_ans: v }))?.st; } catch (e) { }
+  if (n !== seq) return; renGen++;
+  if (st === 'net') { await loadRen(); if (n !== seq) return; if (ren?.s === s && ren.ans === v) st = 'ok'; }   // 응답만 못 받고 저장은 된 경우
+  renBusy = '';
+  if (st === 'bad') return boot();
+  if (st === 'ok') { if (view.rn?.s === s) ren = { s, ans: v }; else { await loadRen(); if (n !== seq) return; } }
+  else renErr = st === 'net' ? '연결하지 못했어요. 다시 눌러 주세요.' : st === 'late' ? '신청 기간이 지났어요. 코치님께 직접 연락해 주세요.' : st === 'gone' ? '그사이 코치님이 확인했거나 등록 내용이 바뀌었어요. 화면을 다시 열어 확인해 주세요.' : '답을 남기지 못했어요. 다시 눌러 주세요.';
+  rnFill();
+  if (st === 'gone' && tab === 'home') { msg = '그사이 코치님이 확인했거나 등록 내용이 바뀌었어요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }
+}
 // ---------- 바탕화면에 추가 ----------
 // 안드로이드: member.webmanifest를 붙이면 크롬이 추가 창(beforeinstallprompt)을 열게 해 준다. 앱은 # 없이 열리고 이 기기에 남은 마지막 링크(LAST)를 쓴다.
 //   링크 값을 manifest에 넣지 않는다 (앱을 만들 때 구글 서버로 나간다)
@@ -243,7 +275,7 @@ function draw() {
   const H = {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
-      ${next.filter(isAsk).map(holCard).join('')}
+      ${next.filter(isAsk).map(holCard).join('')}${rnCard()}
       <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${holSay(next[0])}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
       ${cmHome()}${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
@@ -262,12 +294,12 @@ function draw() {
 // ---------- 흐름 ----------
 async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns()]); if (n === seq && view && !form && !cw) draw(); return; }
+  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns(), loadRen()]); if (n === seq && view && !form && !cw) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
-  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; form = null; cw = null; msg = ''; tab = 'home';
+  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; ren = undefined; renGen++; renBusy = ''; renErr = ''; form = null; cw = null; msg = ''; tab = 'home';
   if (!token) return G.none();
   if (!location.hash) history.replaceState(null, '', '#' + token);   // 아이폰 홈 화면과 '다른 브라우저로 열기'는 이 주소를 그대로 쓴다
   try {
@@ -284,7 +316,7 @@ async function boot() {
 async function refresh() {                         // 다시 화면으로 돌아왔을 때 새 내용으로. 실패하면 보던 화면 그대로(기준 시각이 보임)
   if (form || cw) return;                          // 신청이나 댓글을 쓰는 중에는 화면을 바꾸지 않는다
   const key = view && store.get(token), n = seq; if (!key) return;
-  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view || form || cw) return; if (r.st === 'bad') return boot(); show(r); } catch (e) { }
+  try { const r = await rpc('mv_read', { p_key: key }); if (n !== seq || !view || form || cw) return; if (r.st === 'bad') return boot(); await show(r); } catch (e) { }
 }
 
 document.addEventListener('submit', async e => {
@@ -315,6 +347,7 @@ document.addEventListener('click', async e => {
   else if (b.dataset.act === 'cmClose') { const k = cw?.k; cw = null; if (k) cmFill(k); }
   else if (b.dataset.act === 'cmDel') cmDel(b);
   else if (b.dataset.act === 'hol') holSend(b);
+  else if (b.dataset.act === 'rn') rnSend(b);
   else if (b.dataset.act === 'instGo') instGo();
   else if (b.dataset.act === 'instOut') location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
   else if (b.dataset.act === 'instLater') { instSet(true); instHelp = false; draw(); }
