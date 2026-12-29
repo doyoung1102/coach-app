@@ -177,6 +177,11 @@ const minOf = k => +planOf(k)?.min || 30;          // 상품의 1회 시간(분)
 const MINS = [20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
 const minOpts = v => [...new Set([...MINS, +v || 30])].sort((a, b) => a - b).map(x => `<option value="${x}" ${x === (+v || 30) ? 'selected' : ''}>${x}분</option>`).join('');
 const dayOpts = v => [1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${d === v ? 'selected' : ''}>${DAYS[d]}</option>`).join('');
+// 오늘 레슨을 이미 처리했거나 지운 고정 시간의 오늘 레슨이 남아 있는데 오늘 요일의 고정 시간을 새로 넣으면 오늘은 건너뛴다 (하루에 두 번 차감되지 않게). 건너뛰면 true
+function skipDone(s) {
+  if (s.day !== wdOf(TODAY) || !S.lessons.some(l => l.date === TODAY && (l.status !== 'plan' || (l.slotId && !S.slots.some(x => x.id === l.slotId))) && (s.mid ? l.mid === s.mid : l.gid === s.gid))) return false;
+  s.skip = [...new Set([...(s.skip || []), TODAY])]; return true;
+}
 function slotRemoved(s) { L.removeLessons(S, l => l.slotId === s.id && l.status === 'plan' && l.date >= TODAY, 'slot'); }
 
 // ---------- 레슨 상태 바꾸기 ----------
@@ -987,7 +992,7 @@ document.addEventListener('click', async e => {
       openMember(m.id); return toast(st ? `저장했어요 · 처리 안 한 레슨 ${st}건은 이 화면에만 보여요` : isEnd(m) && was !== '종료' && !AG.agreed(m) && !m.again ? '저장했어요 · ⋯ → 회원 정보 수정에서 재등록 안내를 받으실지 적어 둘 수 있어요' : isNew && rows.length ? `저장했어요 · ${startTxt(rows, st1).split(' · ')[0]}${made ? ` · 레슨 ${made}건` : ' · 그달이 되면 레슨이 생겨요'}` : resince ? `시작일을 ${dayK(st1)}로 바꿨어요${early ? ` · 그 전에 따로 잡은 레슨 ${early}건은 그대로예요 (이번 등록분에서 안 빠져요)` : ''}` : '저장했어요');
     }
     case 'fSlotAdd': { const l = fSlots().at(-1), x = document.querySelector('#fSlots .fsl:last-child [data-fs=time]').value; $('fSlots').insertAdjacentHTML('beforeend', fSlotRow(null, l?.dur || (+document.querySelector('#fSlots .fsl:last-child [data-fs=dur]')?.value || 30), x)); return fPrev(); }
-    case 'addSlot': { const m = mem(d.id), s = { id: uid('s'), mid: d.id, day: +$('slDay').value, time: $('slTime').value, dur: +$('slDur').value || 30 }; if (!s.time || !await clashOk([s], m.since) || !S.members.includes(m)) return; S.slots.push(s); slotAdded(s); save(); render(); openMember(d.id); return toast(`${DAYS[s.day]} ${s.time} 고정 추가 · 레슨 자동 생성`); }
+    case 'addSlot': { const m = mem(d.id), s = { id: uid('s'), mid: d.id, day: +$('slDay').value, time: $('slTime').value, dur: +$('slDur').value || 30 }; if (!s.time || !await clashOk([s], m.since) || !S.members.includes(m)) return; const sk = skipDone(s); S.slots.push(s); slotAdded(s); save(); render(); openMember(d.id); return toast(`${DAYS[s.day]} ${s.time} 고정 추가 · ${sk ? '오늘 레슨은 이미 있어서 다음 주부터 생겨요' : '레슨 자동 생성'}`); }
     case 'delSlot': { const s = S.slots.find(x => x.id === d.id); if (!d.sure) { b.dataset.sure = 1; b.textContent = '삭제?'; return; } S.slots = S.slots.filter(x => x !== s); slotRemoved(s); if (s.gid) gFirst(grp(s.gid)); save(); render(); if (s.gid) openGForm(grp(s.gid)); else openMember(s.mid); return toast('고정 시간을 지웠어요'); }
     case 'renew': {
       // 남은 0 이하: 지금 새 등록분 시작. 쓰지 않은 선결제가 있으면 그 결제로 시작 (결제를 두 번 기록하지 않음), 넘겨 쓴 횟수는 정산 (logic.js startRenew)
@@ -1121,7 +1126,7 @@ document.addEventListener('click', async e => {
       const g = grp(d.g), r = fSlots()[0]; if (!r || !r.time) return toast('요일과 시간을 골라 주세요');
       if (gSlots(g).some(s => s.day === r.day && minT(s.time) < minT(r.time) + r.dur && minT(r.time) < minT(s.time) + (+s.dur || 30))) return toast('이 반의 다른 시간과 겹쳐요');
       if (!await clashOk([r], g.since || TODAY) || !S.groups.includes(g)) return;
-      S.slots.push({ id: uid('s'), gid: g.id, ...r }); gFirst(g); slotAdded(); save(); render(); openGForm(g); return toast(`${DAYS[r.day]} ${r.time} 수업을 넣었어요`);
+      const ns = { id: uid('s'), gid: g.id, ...r }, sk = skipDone(ns); S.slots.push(ns); gFirst(g); slotAdded(); save(); render(); openGForm(g); return toast(`${DAYS[r.day]} ${r.time} 수업을 넣었어요${sk ? ' · 오늘 수업은 이미 있어서 다음 주부터 생겨요' : ''}`);
     }
     case 'gEnd': {
       const g = grp(d.g), rest = gPeople(g).filter(p => pLeft(g, p) > 0);
@@ -1233,7 +1238,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v30';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v31';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1635,7 +1640,9 @@ function doMerge(base, server, sv) {
   const st = SYNC.mergeStats(r.mine, S);
   const parts = [st.lessons ? `레슨 처리 ${st.lessons}건` : '', st.payments ? `결제 ${st.payments}건` : ''].filter(Boolean).join(', ');
   const rp = r.notes.filter(n => n.code === 'replay').map(n => `${S.members.find(m => m.id === n.mid)?.name || ''} 남은 ${n.left}회`);
-  if (parts || lastNotes.length) toast(`다른 기기 내용과 합쳤어요${parts ? ` · ${parts} 더함` : ''}${rp.length ? ` · ${rp.join(', ')}` : ''}${lastNotes.length ? ' · 자세히: 더보기 › 계정 관리' : ''}`);
+  const big = noteLines(r.notes.filter(n => n.code === 'mk2' || n.code === 'day2'), S);   // 레슨이 빠졌거나 두 번 차감된 것은 바로 보인다
+  if (big.length) toast(`${big[0]}${lastNotes.length > 1 ? ' · 자세히: 더보기 › 계정 관리' : ''}`);
+  else if (parts || lastNotes.length) toast(`다른 기기 내용과 합쳤어요${parts ? ` · ${parts} 더함` : ''}${rp.length ? ` · ${rp.join(', ')}` : ''}${lastNotes.length ? ' · 자세히: 더보기 › 계정 관리' : ''}`);
 }
 function applyMerged(data, r, server, sv, why, picked = []) {
   const was = S;
@@ -1654,6 +1661,8 @@ function noteLines(notes, d) {
   for (const n of notes) {
     if (n.code === 'keptDeleted') out.push(`${n.side === 'mine' ? '다른 기기' : '이 기기'}에서 지운 ${nm(n)} ${md(n.date)} 레슨을 ${n.side === 'mine' ? '이 기기' : '다른 기기'}에서 ${BADGE[n.status]?.[0] || n.status} 처리해서 남겼어요`);
     else if (n.code === 'gpay2') out.push(`${nm(n)} ${n.name || ''}: 두 기기에서 결제를 따로 적어서 둘 다 남겼어요. 한 번만 받으셨으면 반 화면에서 하나를 지워 주세요`);
+    else if (n.code === 'day2') out.push(`${nm(n)} ${md(n.date)}: 두 기기에서 ${n.times.join(', ')} 레슨을 각각 처리해서 둘 다 남겼어요. 한 번만 하셨으면 하나를 되돌려 주세요`);
+    else if (n.code === 'mk2') out.push(`${nm(n)}: 두 기기에서 같은 보강을 따로 잡아서 ${md(n.date)} ${n.time}만 남겼어요. ${md(n.d2)} ${n.t2}은 뺐어요`);
     else if (n.code === 'slotsUnion') out.push('다른 기기에서 지운 고정 시간이 다시 보이면 지워 주세요');
     else if (n.code === 'replay') out.push(`${nm(n)}: 한 기기의 재등록·결제와 다른 기기의 레슨 처리를 순서대로 합쳤어요 · 남은 ${n.left}회`);
     else if (n.code === 'lww') out.push(`${nm(n)} ${({ name: '이름', memo: '메모', phone: '연락처', rest: '상태', due: '결제예정' })[n.field] || '정보'}: 양쪽에서 고쳐서 나중에 고친 쪽으로 했어요`);
@@ -1761,16 +1770,17 @@ function conflictCardHtml(c, pick) {
   const side = x => {
     const head = `<b>${x.side === 'mine' ? '이 기기' : '다른 기기'} (${esc(x.dev)})</b>${x.savedAt ? ` · ${esc(when(x.savedAt))}에 고침` : ''}`;
     let body;
-    if (c.kind === 'g') body = x.deleted ? '그룹반 삭제하기' : `반원 ${x.people}명${(x.left || []).map(p => `<br>${esc(p.name)} 남은 ${p.n}회`).join('')}`;
+    const sl = x.slots ? `<br>고정 시간 <b>${x.slots.map(s => `${DAYS[s.day]} ${esc(s.time)}`).join(', ') || '없음'}</b>` : '';
+    if (c.kind === 'g') body = x.deleted ? '그룹반 삭제하기' : `반원 ${x.people}명${sl}${(x.left || []).map(p => `<br>${esc(p.name)} 남은 ${p.n}회`).join('')}`;
     else if (x.deleted) body = '삭제하기';
     else body = `${c.type === 'del' ? '남겨 두기 · ' : ''}${x.ended ? '<b>회원 종료</b> · ' : ''}등록 ${esc(x.total)}회 · ${md(x.since)} 시작${plan(x.plan) ? ' · ' + esc(plan(x.plan)) : ''} · 남은 ${x.left}/${esc(x.total)}`
-      + (x.slots ? `<br>고정 시간 ${x.slots.map(s => `${DAYS[s.day]} ${esc(s.time)}`).join(', ') || '없음'}` : '')
+      + sl
       + (x.pays || []).map(p => `<br>결제 ${md(p.date)} ${p.next ? '선결제 ' : ''}${esc(p.how || '')} ${won(p.amt)}${p.unused ? ' (아직 안 씀)' : ''}${p.only ? ' · <b>이 쪽에만 있음</b>' : ''}`).join('');
     body += (x.lessons || []).map(l => `<br>${md(l.date)} ${esc(l.time || '')} 레슨: ${esc(BADGE[l.status]?.[0] || (l.status === 'none' ? '없음(삭제)' : l.status))}`).join('');
     return `<button class="pick ${pick === x.side ? 'on' : ''}" data-act="syncPick" data-k="${esc(c.key)}" data-side="${x.side}" aria-pressed="${pick === x.side}">${head}<div class="meta">${body}</div></button>`;
   };
   const sub = c.type === 'del' ? (c.kind === 'g' ? ' — 한쪽에서 그룹반을 삭제했고, 다른 쪽에서 고쳤어요' : ' — 한쪽에서 회원을 삭제했고, 다른 쪽에서 고쳤어요') : '';
-  return `<div class="card" style="margin-top:10px"><b>${esc(c.name)}</b>${esc(sub)}${side(c.mine)}${side(c.theirs)}${c.kind === 'm' && c.type !== 'del' ? '<p class="meta" style="margin-top:6px">이 쪽에만 있는 결제는 고르지 않으면 빠져요(기록에는 남아요).</p>' : ''}</div>`;
+  return `<div class="card" style="margin-top:10px"><b>${esc(c.name)}</b>${esc(sub)}${side(c.mine)}${side(c.theirs)}${c.only ? '<p class="meta" style="margin-top:6px">고르지 않은 쪽의 고정 시간과 앞날 레슨은 빠져요. 처리한 레슨과 결제는 그대로예요.</p>' : c.kind === 'm' && c.type !== 'del' ? '<p class="meta" style="margin-top:6px">이 쪽에만 있는 결제는 고르지 않으면 빠져요(기록에는 남아요).</p>' : ''}</div>`;
 }
 async function applyConflict() {
   if (!conflict) return;
