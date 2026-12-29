@@ -85,7 +85,7 @@ export const isLocked = (l, today) => !!l.mid && l.status !== 'plan' && procDay(
 
 // ---------- 기록 (S.hist, 앱 안에서 지우지 않음) ----------
 export const ST_LABEL = { plan: '예정', ok: '진행', noshow: '노쇼·차감', miss: '회원 휴강', off: '휴강', del: '삭제' };
-export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', hol: '공휴일 확인', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청' };
+export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', hol: '공휴일 확인', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청', since: '시작일 변경' };
 export const kindOf = (from, to) => (HELD.includes(from) && !HELD.includes(to)) || (to === 'plan' && from !== 'plan') ? 'undo' : 'proc';
 export const KIND_LABEL = { proc: '처리', undo: '되돌림' };
 const whyOf = (st, why) => (st === 'miss' || st === 'off') && why ? why : undefined;
@@ -199,6 +199,20 @@ export function setTotal(S, m, total, opts = {}) {
   return true;
 }
 
+// 시작일(이번 등록) 바꾸기. 이미 차감된 레슨이 등록분을 넘나들면 남은 횟수가 말없이 바뀌므로 막는다. 예정 레슨을 다시 맞추는 것은 app.js refitSlots
+export const sinceOk = (S, m, date) => { const m2 = { ...m, since: date }; return !S.lessons.some(l => HELD.includes(l.status) && inCur(m, l) !== inCur(m2, l)); };
+export function setSince(S, m, date, opts = {}) {
+  const now = opts.now ?? Date.now(), from = m.since;
+  if (!date || date === from) return { same: true };
+  if (!sinceOk(S, m, date)) return { err: 'held' };
+  const l0 = leftRaw(S, m), sp = startPay(S, m);
+  for (const p of openPrepays(S, m)) if (!('start' in p)) p.start = null;   // 옛 선결제가 시작일이 바뀌어도 "안 쓴 선결제"로 남게
+  m.since = m.begin = date;                      // begin: 재등록이 아니라 코치가 정한 시작일이라는 표시
+  if (sp && !sp.next) sp.start = date; else if (sp?.start) sp.start = date;                       // 이 등록분을 시작한 결제 표시가 함께 따라가게
+  rec(S, { t: now, ev: 'since', mid: m.id, from, to: date, via: 'adj', l0, l1: leftRaw(S, m) });
+  return { from };
+}
+
 // 선결제 기록 (남은 횟수는 그대로, 새 등록분을 시작할 때 이 결제를 쓴다)
 // 결제 중복 방지: 같은 회원의 재등록·선결제는 처리 직후 2초 안에 다시 들어오면 무시한다 (버튼 빠른 두 번 누름).
 // 회원 객체에 묶어 메모리에만 두므로 저장 데이터에는 남지 않는다.
@@ -208,11 +222,14 @@ export const payBlocked = (m, now = Date.now()) => lastPay.has(m) && now - lastP
 // 같은 날 이미 같은 종류 결제가 있으면 app.js가 한 번 더 확인한다 (재등록 결제 / 선결제를 따로 센다)
 export const samePayToday = (S, m, today, prepay) => S.payments.some(p => p.mid === m.id && p.date === today && !!p.next === !!prepay);
 
-export function recordPrepay(S, m, { plan, how, amt, disc, today, now = Date.now() }) {
+// c: 결제할 때 그 상품의 횟수. 나중에 상품의 횟수를 바꿔도 이미 받은 결제는 그대로 시작하게 (prepayC)
+export const prepayC = (pay, p) => +pay?.c || +p?.c || 0;
+export function recordPrepay(S, m, { plan, how, amt, disc, c, today, now = Date.now() }) {
   if (payBlocked(m, now)) return null;
   lastPay.set(m, now);
   const pay = { id: uid('p'), mid: m.id, date: today, how, plan, amt, disc: disc || undefined, next: true, start: null };
   if (!pay.disc) delete pay.disc;
+  if (+c > 0) pay.c = +c;
   S.payments.push(pay);
   rec(S, { t: now, ev: 'prepay', mid: m.id, pay: pay.id, how, l0: leftRaw(S, m), l1: leftRaw(S, m) });
   return pay;
@@ -236,6 +253,7 @@ export function startRenew(S, m, { p, how, amt, disc, today, now = Date.now(), p
     if (payBlocked(m, now)) return null;
     lastPay.set(m, now);
   }
+  const payDay = today; if (!auto && m.since > today && !S.lessons.some(l => inCur(m, l) && HELD.includes(l.status))) today = m.since;   // 시작일이 앞날이고 아직 진행한 레슨이 없으면 그 날짜 그대로 시작한다 (결제일은 오늘)
   const l0 = leftRaw(S, m);
   // 초과분은 "이전 등록분으로 남는 차감"(새 시작일 당일까지)만으로 센다.
   // 새 시작일 뒤 날짜에 미리 진행 처리한 레슨은 새 등록분에서 세므로 여기서 빼야 두 번 차감되지 않는다.
@@ -251,7 +269,7 @@ export function startRenew(S, m, { p, how, amt, disc, today, now = Date.now(), p
   if (carry) m.carry = carry; else delete m.carry;
   let pay;
   if (prepay) { pay = prepay; pay.start = today; }
-  else { pay = { id: uid('p'), mid: m.id, date: today, how, plan: p.k, amt, disc, start: today }; S.payments.push(pay); }
+  else { pay = { id: uid('p'), mid: m.id, date: payDay, how, plan: p.k, amt, disc, start: today }; S.payments.push(pay); }
   const l1 = leftRaw(S, m);
   rec(S, { t: now, ev: 'renew', mid: m.id, lid: auto?.id, auto: auto ? true : undefined, pay: pay.id, how: pay.how, prepay: prepay ? true : undefined, total: p.c, since: today, pre: preL.map(l => l.id), via: auto ? 'auto' : 'renew', l0, l1 });
   if (carry) rec(S, { t: now, ev: 'settle', mid: m.id, n: carry, via: 'renew' });
@@ -283,9 +301,9 @@ export function autoStartFor(S, l, st, today) {
   if (leftRaw(S, m) !== 0) return null;
   const prepay = openPrepays(S, m)[0]; if (!prepay) return null;
   const p = (S.products || []).find(x => x.k === prepay.plan && x.type !== 'group');
-  if (!p || !(+p.c > 0)) return null;
+  if (!p || !(prepayC(prepay, p) > 0)) return null;
   if (S.lessons.some(x => x !== l && inCur(m, x) && HELD.includes(x.status) && x.date > l.date)) return null;
-  return { m, prepay, p };
+  return { m, prepay, p: { ...p, c: prepayC(prepay, p) } };
 }
 
 // 레슨 처리 (화면 버튼에서 부르는 곳). 필요하면 새 등록분을 먼저 자동 시작한 뒤 상태를 바꾼다.
@@ -366,6 +384,7 @@ export function histLine(e) {
   else if (ev === 'undel') change = `레슨 삭제 되돌림 ${at(e.date, e.time)}`;
   else if (ev === 'base') change = `진행 횟수 조정 ${e.from} → ${e.to}`;
   else if (ev === 'total') change = `등록 횟수 ${e.from} → ${e.to}`;
+  else if (ev === 'since') change = `시작일 ${e.from ? md(e.from) : '-'} → ${md(e.to)}`;
   else if (ev === 'renew') { const h = HOW1[e.how]; change = e.auto ? `새 등록분 자동 시작 (선결제) · ${e.total}회${h ? ' · ' + h : ''}` : `${e.prepay ? '선결제로 ' : ''}재등록 · ${e.total}회${h ? ' · ' + h : ''}`; }
   else if (ev === 'settle') change = `초과 ${e.n}회 정산`;
   else if (ev === 'renewUndo') { change = '재등록 되돌림' + (e.payRemoved ? ' (결제 기록 삭제)' : ' (선결제는 남김)'); kind = '되돌림'; }

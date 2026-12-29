@@ -359,3 +359,38 @@ test('고정 시간 레슨을 다른 날로 옮기면 처음 날짜를 skip에 �
   mv('2026-12-27'); assert.deepEqual(S.slots[0].skip, ['2026-12-25']);
   S = mk({ slotId: undefined }); l = S.lessons[0]; mv('2026-12-26'); assert.equal(S.slots[0].skip, undefined);
 });
+
+// ---------- 2단계 가: 시작일, 상품 횟수 ----------
+const S2 = (o = {}) => ({ hist: [], products: [{ k: 'p4', n: '4회', c: 4, f: 1000 }], payments: [], slots: [], gen: [], members: [{ id: 'a', name: 'a', total: 4, base: 0, since: '2026-12-01', plan: 'p4', rest: '' }], lessons: [], ...o });
+test('시작일 바꾸기: 차감된 레슨이 없으면 바뀌고 기록과 시작 결제가 따라감', () => {
+  const S = S2({ payments: [{ id: 'q', mid: 'a', date: '2026-12-01', plan: 'p4', amt: 1000 }], lessons: [{ id: 'l1', mid: 'a', date: '2026-12-03', time: '19:00', status: 'plan' }] }), m = S.members[0];
+  assert.equal(L.setSince(S, m, '2027-01-05').from, '2026-12-01');
+  assert.equal(m.since, '2027-01-05'); assert.equal(L.leftRaw(S, m), 4); assert.equal(L.startPay(S, m).id, 'q');
+  assert.equal(S.hist.at(-1).ev, 'since'); assert.ok(L.histLine(S.hist.at(-1)).change.includes('시작일'));
+});
+test('시작일 바꾸기: 남은 횟수가 달라지면 막고 아무것도 안 바꿈', () => {
+  const S = S2({ lessons: [{ id: 'l1', mid: 'a', date: '2026-12-03', time: '19:00', status: 'ok' }, { id: 'l0', mid: 'a', date: '2026-11-20', time: '19:00', status: 'noshow', num: 4 }] }), m = S.members[0], was = JSON.stringify(S);
+  assert.equal(L.setSince(S, m, '2026-12-04').err, 'held');   // 이번 등록분 레슨이 빠짐
+  assert.equal(L.setSince(S, m, '2026-11-15').err, 'held');   // 지난 등록분 레슨이 들어옴
+  assert.equal(JSON.stringify(S), was);
+  assert.equal(L.setSince(S, m, '2026-12-03').from, '2026-12-01'); assert.equal(L.leftRaw(S, m), 3);
+});
+test('선결제 뒤 상품 횟수를 바꿔도 받을 때의 횟수로 시작', () => {
+  const S = S2(), m = S.members[0]; S.members[0].base = 4;
+  L.recordPrepay(S, m, { plan: 'p4', how: '카드', amt: 1000, c: 4, today: '2026-12-10', now: 1 }); S.products[0].c = 10;
+  const l = { id: 'l1', mid: 'a', date: '2026-12-11', time: '19:00', status: 'plan' }; S.lessons.push(l);
+  const r = L.processLesson(S, l, 'ok', undefined, { today: '2026-12-11', now: 9e6 });
+  assert.ok(r.renew); assert.equal(m.total, 4); assert.equal(L.leftRaw(S, m), 3);
+  L.undoProcess(S, l, r); assert.equal(m.total, 4); assert.equal(L.leftRaw(S, m), 0); assert.equal(L.openPrepays(S, m)[0].c, 4);
+});
+test('옛 선결제(횟수 없음)는 전처럼 상품 횟수로 시작', () => {
+  const S = S2({ payments: [{ id: 'q', mid: 'a', date: '2026-12-09', plan: 'p4', amt: 1, next: true, start: null }] }), m = S.members[0]; m.base = 4;
+  const l = { id: 'l1', mid: 'a', date: '2026-12-11', time: '19:00', status: 'plan' }; S.lessons.push(l);
+  L.processLesson(S, l, 'ok', undefined, { today: '2026-12-11', now: 9e6 }); assert.equal(m.total, 4); assert.equal(L.leftRaw(S, m), 3);
+});
+test('시작일이 앞날인 회원의 재등록: 시작일은 그대로, 결제일은 오늘, 되돌리면 원래대로', () => {
+  const S = S2(), m = S.members[0]; Object.assign(m, { since: '2027-01-07', begin: '2027-01-07', base: 4 }); const was = JSON.stringify([S.members, S.payments]);
+  const tok = L.startRenew(S, m, { p: S.products[0], how: '카드', amt: 1000, today: '2026-12-29', now: 5 });
+  assert.equal(m.since, '2027-01-07'); assert.equal(L.leftRaw(S, m), 4); assert.equal(S.payments[0].date, '2026-12-29'); assert.equal(L.startPay(S, m), S.payments[0]);
+  L.undoRenew(S, tok, { now: 6 }); assert.equal(JSON.stringify([S.members, S.payments]), was);
+});

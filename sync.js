@@ -105,6 +105,18 @@ const isPlan = l => !l.status || l.status === 'plan';
 export function merge(base, mine, theirs, opts = {}) {
   const two = !base;
   const B = two ? null : norm(base), M = norm(mine), T = norm(theirs);
+  // 선결제에 나중에 적은 상품 횟수(c)는 충돌거리가 아니다: 한쪽에만 있으면 다른 쪽과 기준본에도 적고 견준다
+  { const pm = byId(M.payments), pt = byId(T.payments), pb = byId(B?.payments || []);
+    for (const [id, a] of pm) { const t = pt.get(id), c = a.c ?? t?.c; if (t && c != null) for (const p of [a, t, pb.get(id)]) if (p && p.c == null) p.c = c; } }
+  // 한쪽에서 시작일을 미뤘다 되돌리면 같은 날 레슨이 새 id로 다시 생긴다. 다른 쪽이 그날 레슨(옛 id)을 처리했거나 옮겼으면
+  // 둘은 같은 레슨이므로 옛 id로 맞춘 뒤 견준다 (같은 고정 시간 + 원래 날짜). 안 맞추면 진행과 예정이 함께 남아 두 번 차감된다
+  { const bl = byId(B?.lessons || []), home = l => l.slotId && l.slotId + '|' + (l.moved?.date || l.date);
+    for (const [O, X] of [[M, T], [T, M]]) {
+      const oL = byId(O.lessons), xL = byId(X.lessons), re = new Map(), old = new Map();
+      for (const x of X.lessons) if (home(x) && !oL.has(x.id) && (B ? bl.has(x.id) && !eq(x, bl.get(x.id)) : !isPlan(x) || x.moved)) old.set(home(x), x.id);
+      for (const n of O.lessons) if (home(n) && !xL.has(n.id) && !bl.has(n.id) && old.has(home(n))) { re.set(n.id, old.get(home(n))); old.delete(home(n)); }
+      if (re.size) for (const l of O.lessons) for (const k of ['id', 'ref', 'mkId']) if (re.has(l[k])) l[k] = re.get(l[k]);
+    } }
   const notes = [], conf = new Map();
   const sm = +M.savedAt || 0, st = +T.savedAt || 0;
   const lww = (mv, tv) => sm > st ? mv : st > sm ? tv : (stable(mv) >= stable(tv) ? mv : tv);
@@ -131,6 +143,7 @@ export function merge(base, mine, theirs, opts = {}) {
   // 기록: 합집합 (지우지 않음)
   const hist = unionHist(B?.hist, M.hist, T.hist);
   const dead = two ? deletedByHist(hist) : null;
+  const cutIds = new Set(hist.filter(e => e.ev === 'drop' && e.via === 'since').flatMap(e => (e.items || []).map(x => x.lid)));   // 시작일을 바꾸며 빠진 정규 레슨
   const lastSt = new Map();                          // 레슨 id → 마지막 상태 변경 기록
   for (const e of hist) if ((e.ev || 'st') === 'st' && e.lid) lastSt.set(e.lid, e);
 
@@ -219,6 +232,7 @@ export function merge(base, mine, theirs, opts = {}) {
     const x = m || t, side = m ? 'mine' : 'theirs';
     if (b) {                                          // 다른 쪽이 지움
       if (eq(x, b)) continue;
+      if (isPlan(x) && x.moved && !b.moved && cutIds.has(id)) { lessons.push(clone(x)); continue; }   // 따로 옮긴 레슨은 시작일을 바꿔도 그대로
       if (x.status !== b.status && !isPlan(x)) { lessons.push(clone(x)); notes.push({ code: 'keptDeleted', side, lid: x.id, mid: x.mid, gid: x.gid, date: x.date, time: x.time, status: x.status }); }
       continue;
     }
@@ -351,7 +365,7 @@ export function merge(base, mine, theirs, opts = {}) {
     if (!m && !t) continue;
     if (m && t) {
       if (eq(m, t)) { slots.push(clone(m)); continue; }
-      const v = clone(b && eq(m, b) ? t : b && eq(t, b) ? m : lww(m, t));
+      const v = b ? fieldsOf(b, m, t, ['skip']) : clone(lww(m, t));   // 칸별로
       const skip = [...new Set([...(m.skip || []), ...(t.skip || [])])].sort();
       if (skip.length) v.skip = skip;
       slots.push(v); continue;
