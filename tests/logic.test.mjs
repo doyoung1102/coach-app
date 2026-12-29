@@ -394,3 +394,38 @@ test('시작일이 앞날인 회원의 재등록: 시작일은 그대로, 결제
   assert.equal(m.since, '2027-01-07'); assert.equal(L.leftRaw(S, m), 4); assert.equal(S.payments[0].date, '2026-12-29'); assert.equal(L.startPay(S, m), S.payments[0]);
   L.undoRenew(S, tok, { now: 6 }); assert.equal(JSON.stringify([S.members, S.payments]), was);
 });
+
+// ---------- 2단계 나: 그룹반 결제 ----------
+const G2 = () => { const S = S2({ members: [], groups: [{ id: 'g1', name: '반', people: [{ name: '가', base: 1, since: '2026-12-01', total: 4, abs: ['2026-12-08'], mk: [] }, { id: 'n1', name: '나', base: 0, since: '2026-12-10', total: 0, abs: [], mk: [] }] }], lessons: [['2026-12-01', 'ok'], ['2026-12-08', 'ok'], ['2026-12-15', 'ok'], ['2026-12-22', 'off']].map(([date, status], i) => ({ id: 'l' + i, gid: 'g1', date, time: '20:00', dur: 50, status })) }); return S; };
+test('그룹 재등록: 남은 1 + 4 = 5, 결석(기다리는 보강)은 그대로, 결제 1건, 되돌리면 원래대로', () => {
+  const S = G2(), g = S.groups[0], p = g.people[0], was = JSON.stringify([S.groups, S.payments]);
+  assert.equal(L.gLeft(S, g, p), 1);
+  const pay = L.gPay(S, g, p, { plan: 'gp', how: '입금', amt: 100000, c: 4, today: '2026-12-29', now: 1e6 });
+  assert.equal(L.gLeft(S, g, p), 5); assert.deepEqual(p.abs, ['2026-12-08']); assert.equal(S.payments.length, 1);
+  assert.deepEqual([pay.gid, pay.pid, pay.name, pay.amt, pay.c, pay.mid], ['g1', 'i0', '가', 100000, 4, undefined]);
+  assert.equal(L.gPay(S, g, p, { how: '입금', amt: 1, c: 4, today: '2026-12-29', now: 1e6 + 500 }), null);   // 두 번 누름
+  assert.ok(L.gPayDel(S, g, p, pay)); assert.equal(L.gPayDel(S, g, p, pay), false);
+  assert.equal(JSON.stringify([S.groups, S.payments]), was); assert.deepEqual(S.hist.map(e => [e.ev, e.l0, e.l1]), [['gpay', 1, 5], ['gpayDel', 5, 1]]);
+  assert.ok(S.hist.every(e => L.histLine(e).change && !JSON.stringify(e).includes('가')));
+});
+test('그룹 반원: 새 반원은 결제한 횟수로 시작, 넘겨 쓰면 음수이고 재등록에서 빠짐, 남은 횟수 고치기', () => {
+  const S = G2(), g = S.groups[0], p = g.people[1];
+  assert.equal(L.gLeft(S, g, p), -1); L.gPay(S, g, p, { how: '카드', amt: 1, c: 4, today: '2026-12-29', now: 2e6 }); assert.equal(L.gLeft(S, g, p), 3);
+  assert.equal(L.gLeft(S, g, g.people[0]), 1);   // 다른 반원은 그대로
+  assert.ok(L.gSetLeft(S, g, p, '2')); assert.equal(L.gLeft(S, g, p), 2); assert.equal(L.gSetLeft(S, g, p, '2'), false); assert.equal(L.gSetLeft(S, g, p, ''), false);
+});
+test('반에서 뺀 동안 진행한 수업은 세지 않음: 뺀 날·다시 온 날, 여러 번, 바로 다시 넣기', () => {
+  const S = G2(), g = S.groups[0], p = g.people[0], ok = (d, i) => S.lessons.push({ id: 'k' + i, gid: 'g1', date: d, time: '20:00', dur: 50, status: 'ok' });
+  L.gSetLeft(S, g, p, 4, { now: 1 }); const was = JSON.stringify(p);
+  L.gOut(S, g, p, '2026-12-28'); L.gIn(S, g, p, '2026-12-28'); assert.equal(JSON.stringify(p), was);       // 바로 다시 넣으면 그대로
+  L.gOut(S, g, p, '2026-12-28'); ok('2026-12-29', 1); ok('2027-01-05', 2); ok('2027-01-12', 3); assert.equal(L.gLeft(S, g, p), 4);
+  L.gPay(S, g, p, { how: '카드', amt: 1, c: 4, today: '2027-01-13', now: 9e6 }); L.gIn(S, g, p, '2027-01-13'); assert.equal(L.gLeft(S, g, p), 8); assert.equal(p.out, undefined);
+  ok('2027-01-19', 4); assert.equal(L.gLeft(S, g, p), 7);                                                 // 다시 온 뒤 수업은 셈
+  L.gOut(S, g, p, '2027-01-19'); assert.equal(L.gLeft(S, g, p), 7);                                      // 오늘 온 수업 뒤에 빼도 오늘은 셈
+  ok('2027-01-26', 5); L.gIn(S, g, p, '2027-01-26'); assert.equal(L.gLeft(S, g, p), 7);                  // 오늘 수업이 끝난 뒤 다시 넣으면 다음 수업부터
+  ok('2027-02-02', 6); assert.equal(L.gLeft(S, g, p), 6);
+});
+test('반에 있는데 끝나지 않은 빠진 기간이 남아도(두 기기 합치기) 수업을 세고, 다시 빼면 새 날짜부터', () => {
+  const S = G2(), g = S.groups[0], p = g.people[0]; p.outs = [['2026-12-20']]; S.lessons.push({ id: 'k1', gid: 'g1', date: '2026-12-29', time: '20:00', dur: 50, status: 'ok' });
+  assert.equal(L.gLeft(S, g, p), 0); L.gOut(S, g, p, '2027-01-02'); assert.deepEqual(p.outs, [['2027-01-02']]); assert.equal(L.gLeft(S, g, p), 0);
+});

@@ -3,7 +3,7 @@
 // 원칙: 기록(hist)은 절대 잃지 않는다. 돈과 직결된 내용(같은 회원의 등록·결제·레슨 처리)이 양쪽에서 다르게 바뀌면
 //       마음대로 고르지 않고 충돌로 돌려준다. 이름·전화번호를 console에 찍지 않는다.
 
-import { leftRaw, startRenew, applyStatus, autoStartFor } from './logic.js';
+import { leftRaw, startRenew, applyStatus, autoStartFor, gPid, gLeft } from './logic.js';
 import { mergeCt, mergeAgain } from './again.js';
 
 // 데이터에 붙는 동기화 칸 (내용 비교에서 뺀다)
@@ -86,7 +86,7 @@ export function deletedByHist(hist) {
     else if (ev === 'drop') for (const it of e.items || []) { lessons.set(it.lid, it.st); lessonAt.set(it.lid, +e.t || 0); }
     else if (ev === 'undel') { lessons.delete(e.lid); lessonAt.delete(e.lid); }
     else if (ev === 'mdel') members.add(e.mid);
-    else if (ev === 'prepayUndo' && e.pay) payments.add(e.pay);
+    else if ((ev === 'prepayUndo' || ev === 'gpayDel') && e.pay) payments.add(e.pay);
     else if (ev === 'renewUndo' && e.payRemoved && e.pay) payments.add(e.pay);
   }
   return { lessons, members, payments, lessonAt };
@@ -270,6 +270,11 @@ export function merge(base, mine, theirs, opts = {}) {
     payments.push(clone(x));
   }
 
+  // 두 기기에서 같은 반원의 결제를 따로 적었으면 둘 다 남기고 알린다 (돈 기록은 말없이 버리지 않는다. 한 번만 받았으면 코치가 하나를 지운다)
+  { const neu = (X, o) => X.payments.filter(p => p.gid && !bP.has(p.id) && !o.has(p.id) && !(dead && dead.payments.has(p.id)));
+    const k = p => p.gid + '|' + p.pid, th = new Set(neu(T, mP).map(k));
+    for (const p of neu(M, tP)) if (th.has(k(p))) { th.delete(k(p)); notes.push({ code: 'gpay2', gid: p.gid, name: p.name }); } }
+
   // ----- 회원 -----
   const members = [];
   const money = x => MONEY.map(k => x[k] ?? null);
@@ -386,7 +391,10 @@ export function merge(base, mine, theirs, opts = {}) {
       if (eq(m, t)) groups.push(clone(m));
       else if (b && eq(m, b)) groups.push(clone(t));
       else if (b && eq(t, b)) groups.push(clone(m));
-      else { groups.push(clone(t)); addConf('g:' + id, 'edit'); }
+      else {                                          // 양쪽에서 고침: 반원별로 합친다. 같은 반원의 횟수를 서로 다르게 고쳤을 때만 묻는다
+        const r = mergeGroup(b, m, t, fieldsOf); groups.push(r.g);
+        if (r.hard) { addConf('g:' + id, 'edit'); Object.assign(conf.get('g:' + id), { hard: true, two }); }
+      }
       continue;
     }
     const x = m || t;
@@ -431,7 +439,8 @@ export function merge(base, mine, theirs, opts = {}) {
   }
   const conflicts = [...conf.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   const res = { data, conflicts, notes, mine: M, theirs: T };
-  for (const c of conflicts) applyBundle(res.data, c, T);   // 고르기 전에는 다른 기기 쪽으로 채워 둔다
+  for (const c of conflicts) applyBundle(res.data, c, T, M);   // 고르기 전에는 다른 기기 쪽으로 채워 둔다
+  cutEnded(res.data);
   return res;
 }
 
@@ -514,10 +523,52 @@ function replayMember({ B, M, T, mid, lessons, products }) {
 const money = x => MONEY.map(k => x[k] ?? null);
 
 // 충돌 하나를 고른 쪽(X)으로: 회원 기록·그 회원 결제 전부·다르게 처리한 레슨·pre·num (그룹반은 통째로)
-function applyBundle(data, c, X) {
+// 반 하나를 반원별로 합치기. b: 기준본(없으면 null). hard: 물어야 함
+// 새 반원은 어느 쪽에서 더했든 모두 남고, 결석(abs)·보강(mk)은 기준본과 견줘 양쪽에서 더하고 뺀 것을 모두 반영한다
+function mergeGroup(b, m, t, fieldsOf) {
+  const pm = g => new Map((g?.people || []).map(p => [gPid(g, p), p])), bp = pm(b), mp = pm(m), tp = pm(t);
+  const people = []; let hard = false;
+  for (const id of idsOf(bp, tp, mp)) {               // 옛 반원(순서로 구분)은 늘 앞쪽이라 순서가 바뀌지 않는다
+    const x = bp.get(id), a = mp.get(id), c = tp.get(id);
+    if (!a || !c) { if (a || c) people.push(clone(a || c)); continue; }
+    if (eq(a, c)) { people.push(clone(a)); continue; }
+    if (!x) { hard = true; people.push(clone(c)); continue; }
+    if (!eq(a.base, x.base) && !eq(c.base, x.base) && !eq(a.base, c.base)) hard = true;
+    const o = fieldsOf(x, a, c, ['abs', 'mk']);
+    o.abs = mergeDates(x.abs, a.abs, c.abs); o.mk = mergeDates(x.mk, a.mk, c.mk);
+    people.push(o);
+  }
+  const g = fieldsOf(b, m, t, ['people']);
+  if (!b && !eq({ ...m, people: 0 }, { ...t, people: 0 })) hard = true;
+  g.people = people;
+  return { g, hard };
+}
+// 날짜 목록 3자 합치기 (같은 날짜가 여러 번일 수 있어 개수로 센다). 양쪽에서 같은 날을 똑같이 더했으면 한 번으로 본다
+function mergeDates(b, m, t) {
+  const cnt = a => { const o = {}; for (const d of a || []) o[d] = (o[d] || 0) + 1; return o; }, B = cnt(b), M = cnt(m), T = cnt(t), out = [];
+  for (const d of [...new Set([...(b || []), ...(t || []), ...(m || [])])].sort()) {
+    const x = B[d] || 0, a = M[d] || 0, c = T[d] || 0, n = a === c ? a : a === x ? c : c === x ? a : Math.max(a, c);
+    for (let i = 0; i < n; i++) out.push(d);
+  }
+  return out;
+}
+// 없앤 반(end)의 예정 수업과 고정 시간은 다른 기기에서 새로 생겼어도 남기지 않는다. 진행한 수업은 그대로
+function cutEnded(data) {
+  const end = new Map((data.groups || []).filter(g => g.end).map(g => [g.id, g.end])); if (!end.size) return;
+  data.slots = data.slots.filter(s => !end.has(s.gid));
+  data.lessons = data.lessons.filter(l => !(end.has(l.gid) && isPlan(l) && l.date >= end.get(l.gid)));
+}
+// O: 고르지 않은 쪽. 반을 고를 때 그쪽에서 새로 더한 반원은 빠지지 않게 남긴다
+function applyBundle(data, c, X, O) {
   const put = (arr, id, v) => { const i = arr.findIndex(x => x.id === id); if (i >= 0) { if (v) arr[i] = v; else arr.splice(i, 1); } else if (v) arr.push(v); };
   if (c.kind === 'g') {
-    put(data.groups, c.id, clone(X.groups.find(g => g.id === c.id)));
+    const xg = X.groups.find(g => g.id === c.id), og = O?.groups.find(g => g.id === c.id), cur = data.groups.find(g => g.id === c.id);
+    if (c.type === 'del') put(data.groups, c.id, clone(xg));
+    else if (c.hard && xg) {                         // 합친 반에서 횟수만 고른 쪽으로 (기준본이 없으면 고른 쪽 + 다른 쪽의 새 반원)
+      const xp = new Map((xg.people || []).map(p => [gPid(xg, p), p]));
+      if (c.two) put(data.groups, c.id, { ...clone(xg), people: [...clone(xg.people || []), ...clone((og?.people || []).filter(p => p.id && !xp.has(p.id)))] });
+      else for (const p of cur?.people || []) { const x = xp.get(gPid(cur, p)); if (x) { if (x.base === undefined) delete p.base; else p.base = x.base; } }
+    }
     const xl = byId(X.lessons.filter(l => l.gid === c.id));
     for (const l of data.lessons) if (l.gid === c.id && c.lids.includes(l.id) && xl.has(l.id)) copyProc(l, xl.get(l.id));
     return;
@@ -566,7 +617,7 @@ export function applyPicks(result, picks, opts = {}) {
     const X = side === 'mine' ? result.mine : result.theirs;
     const before = c.kind === 'm' ? result.mine.members.find(m => m.id === c.id) : null;
     const l0 = before ? leftRaw(result.mine, before) : undefined;
-    applyBundle(data, c, X);
+    applyBundle(data, c, X, side === 'mine' ? result.theirs : result.mine);
     const after = c.kind === 'm' ? data.members.find(m => m.id === c.id) : null;
     const dropped = droppedPays(result, c.key, side).map(payBrief);
     const e = { t: now, ev: 'syncPick', [c.kind === 'm' ? 'mid' : 'gid']: c.id, side, pick: sideName(X, side), del: c.type === 'del' && !(c.kind === 'm' ? after : data.groups.find(g => g.id === c.id)) ? true : undefined, l0, l1: after ? leftRaw(data, after) : undefined, dropped: dropped.length ? dropped : undefined };
@@ -575,6 +626,7 @@ export function applyPicks(result, picks, opts = {}) {
   }
   const live = new Set(data.members.map(m => m.id));
   data.slots = data.slots.filter(s => !s.mid || live.has(s.mid));
+  cutEnded(data);
   return data;
 }
 
@@ -607,7 +659,8 @@ export function conflictCard(result, key) {
     const base = { side: s, dev: sideName(X, s), savedAt: +X.savedAt || 0 };
     if (c.kind === 'g') {
       const g = X.groups.find(x => x.id === c.id);
-      return { ...base, deleted: !g, people: g ? (g.people || []).filter(p => !p.out).length : 0, lessons: c.lids.map(id => X.lessons.find(l => l.id === id)).filter(Boolean).map(l => ({ date: l.date, time: l.time, status: l.status })) };
+      return { ...base, deleted: !g, people: g ? (g.people || []).filter(p => !p.out).length : 0,
+        left: g ? (g.people || []).filter(p => !p.out).filter(p => { const og = O.groups.find(x => x.id === c.id), o = (og?.people || []).find(q => gPid(og, q) === gPid(g, p)); return o && (o.base || 0) !== (p.base || 0); }).map(p => ({ name: p.name, n: gLeft(X, g, p) })) : [], lessons: c.lids.map(id => X.lessons.find(l => l.id === id)).filter(Boolean).map(l => ({ date: l.date, time: l.time, status: l.status })) };
     }
     const m = X.members.find(x => x.id === c.id);
     if (!m) return { ...base, deleted: true, lessons: [] };

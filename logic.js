@@ -375,6 +375,49 @@ export const histOf = (S, lid) => (S.hist || []).filter(e => e.lid === lid).sort
 export const memberHist = (S, mid) => (S.hist || []).filter(e => e.mid === mid && (e.ev || 'st') !== 'st').sort((a, b) => b.t - a.t);
 const stTxt = (st, why) => (ST_LABEL[st] || st) + (why ? `(${why})` : '');
 const at = (d, t) => `${md(d)} ${t || ''}`.trim();
+// ---------- 그룹반 반원 ----------
+// 남은 횟수 = 처음 횟수(total) + 결제로 산 횟수(pay.c)의 합 − 쓴 횟수. 재등록은 결제 1건을 더하는 것뿐이라 남은 횟수와 기다리는 보강이 그대로 이어진다
+// pid: 새 반원은 id, 옛 반원은 id가 없어 반 안의 순서 (people은 순서를 바꾸거나 지우지 않는다)
+export const gPid = (g, p) => p.id || 'i' + (g.people || []).indexOf(p);
+export const gPays = (S, g, p) => { const k = gPid(g, p); return S.payments.filter(x => x.gid === g.id && x.pid === k); };
+export const gTotal = (S, g, p) => (+(p.total ?? 4) || 0) + gPays(S, g, p).reduce((a, x) => a + (+x.c || 0), 0);
+// 반에서 빠져 있던 기간 p.outs: [[뺀 날, 다시 온 날(없으면 아직)]]. 뺀 날부터 다시 온 날 전까지의 수업은 세지 않는다
+const gAway = (p, d) => (p.outs || []).some(([a, b]) => d >= a && (b ? d < b : !!p.out));   // 끝나지 않은 기간은 지금 빠져 있을 때만
+// 그날 수업을 이미 진행했으면 뺀 날·다시 온 날은 다음 날부터로 본다
+const gFrom = (S, g, today) => { if (!S.lessons.some(l => l.gid === g.id && l.date === today && l.status === 'ok')) return today; const [y, m, d] = today.split('-').map(Number); return ymd(new Date(y, m - 1, d + 1)); };
+export function gOut(S, g, p, today) { p.out = true; p.outs = [...(p.outs || []).filter(x => x[1]), [gFrom(S, g, today)]]; }
+export function gIn(S, g, p, today) {
+  delete p.out;
+  const to = gFrom(S, g, today), o = (p.outs || []).map(x => x[1] ? x : [x[0], to]).filter(([a, b]) => a < b);
+  if (o.length) p.outs = o; else delete p.outs;
+}
+export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && l.date >= p.since && !(p.abs || []).includes(l.date) && !gAway(p, l.date)).length + (p.mk || []).length;
+export const gLeft = (S, g, p) => gTotal(S, g, p) - gUsed(S, g, p);   // 음수면 넘겨 쓴 것
+// 반원 결제(첫 등록·재등록). c: 산 횟수. 2초 안에 다시 누르면 null
+export function gPay(S, g, p, { plan, how, amt, c, today, now = Date.now(), back }) {
+  if (!back) { if (payBlocked(p, now)) return null; lastPay.set(p, now); }
+  const l0 = gLeft(S, g, p), pay = { id: uid('p'), gid: g.id, pid: gPid(g, p), name: p.name, date: today, how, plan, amt: Math.round(+amt || 0), c: Math.round(+c || 0) };
+  if (!pay.plan) delete pay.plan;
+  S.payments.push(pay);
+  rec(S, { t: now, ev: 'gpay', gid: g.id, pid: pay.pid, pay: pay.id, c: pay.c, how, back: back ? true : undefined, l0, l1: gLeft(S, g, p) });
+  return pay;
+}
+// 반원 결제 지우기 (재등록 되돌리기). 산 횟수도 함께 빠진다
+export function gPayDel(S, g, p, pay, opts = {}) {
+  if (!S.payments.includes(pay)) return false;
+  const l0 = gLeft(S, g, p);
+  S.payments = S.payments.filter(x => x !== pay);
+  rec(S, { t: opts.now ?? Date.now(), ev: 'gpayDel', gid: g.id, pid: gPid(g, p), pay: pay.id, c: pay.c, via: opts.via, l0, l1: gLeft(S, g, p) });
+  return true;
+}
+// 남은 횟수 직접 고치기 (쓴 횟수를 맞춘다)
+export function gSetLeft(S, g, p, want, opts = {}) {
+  const n = Math.round(+want), l0 = gLeft(S, g, p); if (!Number.isFinite(n) || String(want).trim() === '' || n === l0) return false;
+  p.base = (+p.base || 0) + l0 - n;
+  rec(S, { t: opts.now ?? Date.now(), ev: 'gbase', gid: g.id, pid: gPid(g, p), via: opts.via, l0, l1: n });
+  return true;
+}
+
 export function histLine(e) {
   const d = new Date(e.t), ev = e.ev || 'st';
   let change, kind = '';
@@ -391,6 +434,9 @@ export function histLine(e) {
   else if (ev === 'settleUndo') { change = `초과 ${e.n}회 정산 되돌림`; kind = '되돌림'; }
   else if (ev === 'prepay') change = `선결제 기록${e.how ? ' · ' + e.how : ''}`;
   else if (ev === 'prepayUndo') { change = '선결제 기록 취소 (결제 기록 삭제)'; kind = '되돌림'; }
+  else if (ev === 'gpay') change = `${e.back ? '결제 다시 넣음' : '결제'} · ${e.c}회${e.how ? ' · ' + e.how : ''}`;
+  else if (ev === 'gpayDel') { change = `결제 지움 · ${e.c}회`; kind = '되돌림'; }
+  else if (ev === 'gbase') change = '남은 횟수 직접 고침';
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;
   else if (ev === 'mdel') change = '회원 삭제';
   // 동기화 (sync.js). 이름·전화번호는 기록에 없다

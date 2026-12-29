@@ -482,14 +482,14 @@ test('33. 한쪽에서 회원 삭제, 다른 쪽 그대로 → 삭제 유지. �
   assert.equal(card.mine.deleted, true); assert.equal(card.theirs.deleted, false);
 });
 
-test('34. 그룹반을 양쪽에서 다르게 고침 → 그룹반 충돌, 그룹 통째로 고른 쪽', () => {
+test('34. 그룹반을 양쪽에서 다르게 고침(새 반원 / 결석) → 반원별로 합쳐 둘 다 남음 (v29)', () => {
   const t = trio();
   t.mine.groups[0].people.push({ name: '나', total: 4, base: 0, since: '2026-12-22', abs: [], mk: [] }); edit(t.mine);
   t.theirs.groups[0].people[0].abs = ['2026-12-19']; edit(t.theirs);
   const r = Y.merge(t.base, t.mine, t.theirs);
-  assert.deepEqual(keys(r), ['g:g1']);
-  assert.deepEqual(Y.applyPicks(r, { 'g:g1': 'mine' }).groups[0], t.mine.groups[0]);
-  assert.deepEqual(Y.applyPicks(r, { 'g:g1': 'theirs' }).groups[0], t.theirs.groups[0]);
+  assert.deepEqual(keys(r), []);
+  assert.deepEqual(r.data.groups[0].people.map(p => p.name), t.mine.groups[0].people.map(p => p.name));
+  assert.deepEqual(r.data.groups[0].people[0].abs, ['2026-12-19']);
 });
 
 test('35. 단가·장소를 양쪽에서 다르게 → savedAt 나중 쪽, 충돌 아님', () => {
@@ -1139,4 +1139,47 @@ test('시작일을 미뤘다 되돌려도, 미루기만 해도 다른 기기에�
   for (const a of [back(later(sB())), later(sB())]) for (const r of [Y.merge(sB(), a, b), Y.merge(sB(), b, a)]) {
     assert.equal(r.conflicts.length, 0); assert.deepEqual(r.data.lessons.map(l => l.date + l.time).sort(), ['2027-01-0620:00', '2027-01-1219:00']);
   }
+});
+
+// ---------- 2단계 나: 그룹반 결제 ----------
+const gB = () => ({ ...sB(), groups: [{ id: 'g1', name: '반', people: [{ name: '가', base: 3, since: '2026-12-01', total: 4, abs: [], mk: [] }] }] });
+const gp = (S, now) => L.gPay(S, S.groups[0], S.groups[0].people[0], { plan: 'gp', how: '카드', amt: 1000, c: 4, today: '2026-12-29', now });
+const gl = S => L.gLeft(S, S.groups[0], S.groups[0].people[0]);
+test('한 기기의 그룹 재등록과 다른 기기의 결석 체크는 묻지 않고 둘 다 남음', () => {
+  const a = gB(), b = gB(); gp(a, 5e6); a.savedAt = 20; b.groups[0].people[0].abs = ['2027-01-05']; b.savedAt = 21;
+  for (const r of [Y.merge(gB(), a, b), Y.merge(gB(), b, a)]) { assert.equal(r.conflicts.length, 0); assert.equal(r.data.payments.length, 1); assert.equal(gl(r.data), 5); assert.deepEqual(r.data.groups[0].people[0].abs, ['2027-01-05']); }
+});
+test('두 기기에서 같은 반원 결제를 따로 적으면 둘 다 남기고 알림, 지운 결제는 되살아나지 않음', () => {
+  const a = gB(), b = gB(); gp(a, 6e6); gp(b, 6e6 + 9); a.savedAt = b.savedAt = 20;
+  for (const base of [gB(), null]) { const r = Y.merge(base, a, b); assert.equal(r.data.payments.length, 2); assert.equal(r.notes.filter(n => n.code === 'gpay2').length, 1); }
+  const c = JSON.parse(JSON.stringify(a)); L.gPayDel(c, c.groups[0], c.groups[0].people[0], c.payments[0], { now: 7e6 }); c.savedAt = 30;
+  for (const base of [a, null]) for (const r of [Y.merge(base, a, c), Y.merge(base, c, a)]) { assert.equal(r.data.payments.length, 0); assert.equal(gl(r.data), 1); assert.equal(r.notes.filter(n => n.code === 'gpay2').length, 0); }
+});
+test('반원별 합치기: 한쪽은 새 반원과 결제, 다른 쪽은 결석·보강·새 반원 → 묻지 않고 모두 남음', () => {
+  const s0 = gB(); s0.groups[0].people.push({ id: 'p2', name: '나', base: 0, since: '2026-12-01', total: 4, abs: ['2026-12-08'], mk: [] });
+  const cp = () => JSON.parse(JSON.stringify(s0)), a = cp(), b = cp(), ga = a.groups[0], gb = b.groups[0];
+  ga.people.push({ id: 'pa', name: '다', base: 0, since: '2026-12-29', total: 0, abs: [], mk: [] }); L.gPay(a, ga, ga.people[2], { how: '카드', amt: 5, c: 4, today: '2026-12-29', now: 8e6 }); ga.people[1].mk = ['2026-12-29']; ga.people[0].out = true; a.savedAt = 20;
+  gb.people.push({ id: 'pb', name: '라', base: 0, since: '2026-12-29', total: 4, abs: [], mk: [] }); gb.people[0].abs = ['2026-12-15']; gb.people[1].abs = []; gb.people[1].mk = ['2026-12-29']; gb.name = '새이름'; b.savedAt = 21;
+  const rs = [Y.merge(s0, a, b), Y.merge(s0, b, a)];
+  for (const r of rs) {
+    assert.equal(r.conflicts.length, 0); const g = r.data.groups[0], by = Object.fromEntries(g.people.map(p => [p.name, p]));
+    assert.equal(g.people[0].name, '가'); assert.equal(g.people.length, 4); assert.equal(g.name, '새이름'); assert.deepEqual(by['가'].abs, ['2026-12-15']); assert.equal(by['가'].out, true); assert.deepEqual(by['나'].abs, []); assert.deepEqual(by['나'].mk, ['2026-12-29']);
+    assert.equal(L.gLeft(r.data, g, by['다']), 4); assert.equal(r.data.payments.length, 1);
+  }
+});
+test('같은 반원의 남은 횟수를 서로 다르게 고치면 묻고, 어느 쪽을 골라도 새 반원과 결석은 남음 (기준본이 없어도 새 반원은 남음)', () => {
+  const a = gB(), b = gB(); L.gSetLeft(a, a.groups[0], a.groups[0].people[0], 3, { now: 1 }); L.gSetLeft(b, b.groups[0], b.groups[0].people[0], 0, { now: 2 });
+  a.groups[0].people.push({ id: 'pa', name: '다', base: 0, since: '2026-12-29', total: 4, abs: [], mk: [] }); b.groups[0].people[0].abs = ['2026-12-15']; a.savedAt = 20; b.savedAt = 21;
+  for (const base of [gB(), null]) { const r = Y.merge(base, a, b); assert.deepEqual(r.conflicts.map(c => c.key), ['g:g1']); const card = Y.conflictCard(r, 'g:g1'); assert.deepEqual([card.mine.left[0].n, card.theirs.left[0].n], [3, 0]);
+    for (const [side, n] of [['mine', 3], ['theirs', 0]]) { const d = Y.applyPicks(r, { 'g:g1': side }, { now: 3 }), g = d.groups[0]; assert.equal(L.gLeft(d, g, g.people[0]), n); assert.ok(g.people.some(p => p.name === '다')); if (base) assert.deepEqual(g.people[0].abs, ['2026-12-15']); } }
+});
+test('한쪽에서 반을 없애면 다른 쪽에서 새로 생긴 예정 수업과 시간은 빠지고, 진행한 수업은 남음', () => {
+  const a = gB(), b = gB(); a.groups[0].end = '2026-12-29'; a.savedAt = 20; b.slots.push({ id: 'gs', gid: 'g1', day: 2, time: '20:00', dur: 50 });
+  b.lessons.push({ id: 'x1', gid: 'g1', date: '2027-01-05', time: '20:00', dur: 50, status: 'plan', slotId: 'gs' }, { id: 'x2', gid: 'g1', date: '2026-12-29', time: '20:00', dur: 50, status: 'ok' }); b.groups[0].name = '새이름'; b.savedAt = 21;
+  for (const base of [gB(), null]) for (const [m, t] of [[a, b], [b, a]]) { const r = Y.merge(base, m, t), d = Y.applyPicks(r, { 'g:g1': m === a ? 'mine' : 'theirs' }, { now: 3 }); if (base) assert.equal(r.conflicts.length, 0); assert.ok(d.groups[0].end); assert.deepEqual(d.lessons.filter(l => l.gid).map(l => l.id), ['x2']); assert.ok(!d.slots.some(s => s.gid)); }
+});
+test('한쪽에서 반원을 빼고 다른 쪽에서 그 뒤 수업을 진행·결석 체크 → 묻지 않고, 뺀 뒤 수업은 안 셈', () => {
+  const a = gB(), b = gB(); L.gOut(a, a.groups[0], a.groups[0].people[0], '2026-12-29'); a.savedAt = 20;
+  b.lessons.push({ id: 'x2', gid: 'g1', date: '2026-12-30', time: '20:00', dur: 50, status: 'ok' }); b.groups[0].people[0].abs = ['2026-12-15']; b.savedAt = 21;
+  for (const r of [Y.merge(gB(), a, b), Y.merge(gB(), b, a)]) { assert.equal(r.conflicts.length, 0); const p = r.data.groups[0].people[0]; assert.equal(p.out, true); assert.equal(gl(r.data), 1); assert.deepEqual(p.abs, ['2026-12-15']); }
 });
