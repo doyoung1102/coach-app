@@ -112,3 +112,14 @@ test('재등록: pushViews가 rn을 맨 뒤로 전하고, 답 목록은 SQL 실�
   await pushViews(sb, s, 3, opt.today, true, true, true); assert.ok(!('rn' in got.p_items[0].data));
   await assert.rejects(listRenews({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), { code: 'NO_SQL' });
 });
+
+// ---------- 보강 날짜 (docs/spec/stage4a.md) ----------
+test('보강 날짜: 휴강한 날과 보강하는 날을 서로 보내고, 옮기거나 지우면 따라 바뀜', () => {
+  const s = S(), m = s.members[0], l = id => s.lessons.find(x => x.id === id), v = () => buildView(s, m, opt), out = () => v().past.find(x => x.d === '2026-12-10'), up = () => v().next.find(x => x.mk);
+  assert.ok(!('mt' in out()) && !('mf' in up()));
+  l('l2').mkId = 'l6'; l('l6').ref = 'l2'; l('l2').mkWhy = '비밀'; assert.deepEqual(out().mt, { d: '2026-12-31', t: '10:00' }); assert.equal(up().mf, '2026-12-10'); assert.deepEqual(Object.keys(up()).sort(), ['d', 'dur', 'mf', 'mk', 't']); assert.ok(!/부상|비밀/.test(JSON.stringify(v())));
+  l('l6').date = '2026-12-30'; l('l6').time = '20:10'; assert.deepEqual(out().mt, { d: '2026-12-30', t: '20:10' });
+  l('l6').status = 'ok'; assert.equal(v().past.find(x => x.mk).mf, '2026-12-10'); assert.deepEqual(out().mt, { d: '2026-12-30', t: '20:10' });
+  s.lessons = s.lessons.filter(x => x.id !== 'l6'); assert.ok(!('mt' in out()));
+  assert.ok(v().past.concat(v().next).filter(x => !x.mk && x.st !== 'miss' && x.st !== 'off').every(x => !('mf' in x) && !('mt' in x)));
+});

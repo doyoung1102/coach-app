@@ -2,7 +2,7 @@
 // 원칙: 회원에게 보낼 칸은 여기서 하나하나 골라 담는다(회원 기록을 통째로 넘기지 않는다). 남은 횟수는 logic.js 계산을 그대로 쓴다.
 // 이름·링크 값을 console에 찍지 않는다.
 
-import { leftOf, inCur, isEnd, numOf, rnState } from './logic.js';
+import { leftOf, inCur, isEnd, numOf, rnState, mkOf, mkFrom } from './logic.js';
 import { urlOf } from './clip.js';
 
 const at = l => l.date + l.time;
@@ -31,6 +31,9 @@ function rnOut(S, m, today) {
   const x = rnState(S, m, today); if (!x) return null;
   return { s: String(m.since || ''), a: x.a === 'go' || x.a === 'stop' ? 'ok' : 'ask', ...(x.k === 'hold' ? { until: x.until } : {}) };
 }
+// 휴강과 보강 짝 (docs/spec/stage4a.md). mf: 보강 레슨의 원래 휴강한 날, mt: 휴강한 레슨에 잡힌 보강 { d, t }. 짝이 없으면 칸도 없다. 휴강 사유는 보내지 않는다
+const mfOf = (S, l) => { const x = mkFrom(S, l); return x ? { mf: x.date } : {}; };
+const mtOf = (S, l) => { const x = mkOf(S, l); return x ? { mt: { d: x.date, t: x.time } } : {}; };
 export function buildView(S, m, { notesFrom, today, req, cmt, hol, rn }) {
   if (!m || isEnd(m)) return null;
   const mine = S.lessons.filter(l => l.mid === m.id);
@@ -39,9 +42,9 @@ export function buildView(S, m, { notesFrom, today, req, cmt, hol, rn }) {
     v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), ...(hol ? { hol: true } : {}), ...(rv ? { rn: rv } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
     total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12)
-      .map(l => { const h = hol ? holOf(l) : null; return { ...(req || h ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup', ...(h ? { h } : {}) }; }),
+      .map(l => { const h = hol ? holOf(l) : null; return { ...(req || h ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup', ...mfOf(S, l), ...(h ? { h } : {}) }; }),
     past: mine.filter(l => l.status !== 'plan' && inCur(m, l)).sort(asc).reverse().slice(0, 60)
-      .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup' })),
+      .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup', ...mfOf(S, l), ...mtOf(S, l) })),
     notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).filter((n, i, a) => i >= a.length - 30 || pinned(n, today)).reverse()
       .map(n => ({ ...(cmt ? { k: noteRef(n) } : {}), ...(pinned(n, today) ? { pin: true } : {}), d: n.d, t: String(n.t || ''), v: /^https:\/\//.test(n.v || '') ? n.v : '', ...(urlOf(n, today) ? { c: urlOf(n, today), cx: n.c.x } : {}) })),
   };

@@ -454,3 +454,19 @@ test('종료로 빠진 보강·옮긴 레슨·추가 레슨만 찾음 (정규 �
   const o = L.cutLessons(S, m, '2026-12-30'); assert.deepEqual(o.map(x => x.id).sort(), ['mk', 'v', 'x']); assert.equal(o.find(x => x.id === 'mk').ref, 'w'); assert.deepEqual(o.find(x => x.id === 'v').moved, { date: '2027-01-12', time: '10:00' }); assert.deepEqual(L.cutLessons(S, m, '2027-01-10').map(x => x.id), ['v']);
   L.logBack(S, m, false, 3); assert.equal(L.cutLessons(S, m, '2026-12-30').length, 0); L.logBack(S, m, true, 4); assert.equal(L.cutLessons(S, m, '2026-12-30').length, 3);
 });
+
+// ---------- 휴강과 보강 짝, 레슨 길이 (docs/spec/stage4a.md) ----------
+test('휴강·보강 짝: 옮기면 따라가고, 지우면 보강 목록으로 돌아오고, 되살리면 다시 짝', () => {
+  const o = les('m1', '2026-12-14', '19:00', 'miss'), k = les('m1', '2026-12-28', '20:00', 'plan', { kind: 'makeup', ref: o.id }); o.mkId = k.id;
+  const S = state({ members: [member()], lessons: [o, k] }); assert.equal(L.mkOf(S, o), k); assert.equal(L.mkFrom(S, k), o); assert.equal(L.needMk(S, o), false); assert.equal(L.mkOf(S, k), null);
+  L.moveLesson(S, k, '2026-12-29', '20:10', { now: NOW }); assert.equal(L.mkOf(S, o).time, '20:10');
+  const i = L.deleteLesson(S, k, { now: NOW }); assert.equal(L.mkOf(S, o), null); assert.equal(L.needMk(S, o), true); assert.deepEqual(L.needMks(S), [o]); L.undeleteLesson(S, k, i, { now: NOW }); assert.equal(L.needMk(S, o), false);
+  o.status = 'ok'; assert.equal(L.mkFrom(S, k), null); o.status = 'miss';
+  delete o.mkId; assert.equal(L.mkOf(S, o), k); assert.deepEqual(L.needMks(S), []); o.mkSkip = true; L.deleteLesson(S, k, { now: NOW }); assert.equal(L.needMk(S, o), false);
+});
+test('길이만 바꾸기: 옮긴 레슨이 되지 않고 횟수 그대로, 기록에 남음. 시간과 함께 바꿀 수도 있음', () => {
+  const l = les('m1', '2026-12-21', '19:00', 'ok', { slotId: 's1' }), S = state({ members: [member()], lessons: [l], slots: [{ id: 's1', mid: 'm1', day: 1, time: '19:00', dur: 30 }], gen: ['2026-12'] }), left = L.leftRaw(S, S.members[0]);
+  assert.equal(L.moveLesson(S, l, '2026-12-21', '19:00', { dur: 30, now: NOW }).err, 'same'); const r = L.moveLesson(S, l, '2026-12-21', '19:00', { dur: 40, now: NOW });
+  assert.equal(r.fu, 30); assert.equal(l.dur, 40); assert.equal(l.moved, undefined); assert.equal(S.slots[0].skip, undefined); assert.equal(L.leftRaw(S, S.members[0]), left); assert.equal(L.histLine(S.hist.at(-1)).change, '길이 30분 → 40분');
+  L.moveLesson(S, l, '2026-12-21', '19:10', { dur: 50, now: NOW }); assert.equal(l.time + l.dur, '19:1050'); assert.ok(l.moved); assert.ok(L.histLine(S.hist.at(-1)).change.includes('40분 → 50분'));
+});

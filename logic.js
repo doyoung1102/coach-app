@@ -61,6 +61,18 @@ export const paidNext = (S, m) => openPrepays(S, m).length > 0;
 // 재등록 대상: 남은 1회 이하이고 선결제 전, 또는 선결제가 있어도 넘겨 썼으면(음수) 계속 대상
 export const needRenew = (S, m) => active(m) && (+m.total || 0) > 0 && ((leftRaw(S, m) <= 1 && !paidNext(S, m)) || leftRaw(S, m) < 0);
 
+// ---------- 휴강과 보강 짝 (docs/spec/stage4a.md) ----------
+// 날짜는 저장하지 않고 늘 짝 레슨에서 읽는다 → 보강을 옮기거나 지우면 휴강한 날 표시도 저절로 바뀐다. mkId가 지운 레슨을 가리키면 안 잡힌 것이다
+const isOut = l => l.status === 'miss' || l.status === 'off';
+export const mkOf = (S, l) => isOut(l) ? (l.mkId && S.lessons.find(x => x.id === l.mkId)) || S.lessons.find(x => x.kind === 'makeup' && x.ref === l.id) || null : null;
+export const mkFrom = (S, l) => l.kind === 'makeup' && l.ref && S.lessons.find(x => x.id === l.ref && isOut(x)) || null;   // 원래 레슨을 진행으로 되돌렸으면 그날의 보강이 아니다
+// 보강을 잡아야 하는 휴강 전부 (needMk를 한 번에, 레슨이 많아도 빠르게)
+export function needMks(S) {
+  const ids = new Set(), refs = new Set(); for (const l of S.lessons) { ids.add(l.id); if (l.kind === 'makeup' && l.ref) refs.add(l.ref); }
+  return S.lessons.filter(l => isOut(l) && l.mid && !l.mkSkip && !(l.mkId && ids.has(l.mkId)) && !refs.has(l.id));
+}
+export const needMk = (S, l) => isOut(l) && !!l.mid && !l.mkSkip && !mkOf(S, l);
+
 // ---------- 재등록 의사 · 자리 보류 7일 (docs/spec/stage3.md) ----------
 // m.rn = { s: 어느 등록분의 답인지(그때의 since), a: 'go' 이어가기 | 'stop' 이번까지만 | 'think' 미정, u?: "더 기다리기"로 늘린 마지막 날 }
 // 보류 기간은 저장하지 않고 마지막 회차 날짜로 계산한다 → 레슨을 되돌리거나 두 기기를 합쳐도 어긋나지 않는다
@@ -185,14 +197,20 @@ export function moveLesson(S, l, date, time, opts = {}) {
   const now = opts.now ?? Date.now();
   const m = l.mid ? memOf(S, l.mid) : null;
   if (m && HELD.includes(l.status) && inCur(m, l) !== inCur(m, { ...l, date })) return { err: 'boundary' };
-  if (date === l.date && time === l.time) return { err: 'same' };
+  const fu = +l.dur || 30, du = +opts.dur && +opts.dur !== fu ? +opts.dur : 0;                              // 길이도 바꿈
+  if (date === l.date && time === l.time) {
+    if (!du) return { err: 'same' };
+    const l0 = leftById(S, l.mid); l.dur = du;                                                                // 길이만: 옮긴 레슨으로 보지 않는다
+    if (l.mid) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, date, time, fd: date, ft: time, fu, du, st: l.status, via: opts.via, l0, l1: l0 });
+    return { from: { date, time }, fu };
+  }
   const l0 = leftById(S, l.mid), from = { date: l.date, time: l.time }, home = l.moved?.date || l.date;
   const preCleared = !!l.pre && !HELD.includes(l.status);
-  Object.assign(l, { date, time, moved: from });
+  Object.assign(l, { date, time, moved: from, ...(du ? { dur: du } : {}) });
   if (preCleared) delete l.pre;
   skipHome(S, l, home);
-  if (l.mid) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, date, time, fd: from.date, ft: from.time, st: l.status, preCleared: preCleared || undefined, via: opts.via, l0, l1: leftById(S, l.mid) });
-  return { from };
+  if (l.mid) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, date, time, fd: from.date, ft: from.time, ...(du ? { fu, du } : {}), st: l.status, preCleared: preCleared || undefined, via: opts.via, l0, l1: leftById(S, l.mid) });
+  return { from, moved: true, ...(du ? { fu } : {}) };
 }
 
 // 레슨 하나 삭제 / 삭제 되돌리기 (삭제해도 기록은 남는다)
@@ -467,7 +485,7 @@ export function histLine(e) {
   const d = new Date(e.t), ev = e.ev || 'st';
   let change, kind = '';
   if (ev === 'st') { change = `${stTxt(e.from, e.fw)} → ${stTxt(e.to, e.tw)}`; kind = KIND_LABEL[e.k] || ''; }
-  else if (ev === 'move') change = `옮김 ${at(e.fd, e.ft)} → ${at(e.date, e.time)}${e.preCleared ? ' (이번 등록분으로)' : ''}`;
+  else if (ev === 'move') change = e.fd === e.date && e.ft === e.time ? `길이 ${e.fu}분 → ${e.du}분` : `옮김 ${at(e.fd, e.ft)} → ${at(e.date, e.time)}${e.du ? ` (${e.fu}분 → ${e.du}분)` : ''}${e.preCleared ? ' (이번 등록분으로)' : ''}`;
   else if (ev === 'del') { change = `레슨 삭제 ${at(e.date, e.time)} (${stTxt(e.from, e.fw)})`; kind = KIND_LABEL[e.k] || ''; }
   else if (ev === 'undel') change = `레슨 삭제 되돌림 ${at(e.date, e.time)}`;
   else if (ev === 'base') change = `진행 횟수 조정 ${e.from} → ${e.to}`;

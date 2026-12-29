@@ -615,15 +615,20 @@ function mergeDates(b, m, t) {
 // 없앤 반(end)의 예정 수업과 고정 시간은 다른 기기에서 새로 생겼어도 남기지 않는다. 진행한 수업은 그대로
 // 한쪽은 옛 시간으로 이미 처리하고, 다른 쪽은 고정 시간을 바꿔 같은 날 새 예정이 생김 → 그날 예정은 빼고 건너뛸 날로 적는다 (하루에 두 번 차감되지 않게)
 // 어느 한 기기에라도 두 레슨이 함께 있었으면 원래 하루 두 번인 것이므로 그대로 둔다
+const wdOf = d => { const [y, m, x] = d.split('-').map(Number); return new Date(y, m - 1, x).getDay(); };
 function dayOnce(data, M, T, notes) {
   const own = l => (l.mid || '') + '|' + (l.gid || '') + '|' + l.date, done = new Map(), mi = new Set(M.lessons.map(l => l.id)), ti = new Set(T.lessons.map(l => l.id));
   for (const l of data.lessons) if (l.slotId && !isPlan(l)) done.set(own(l), [...(done.get(own(l)) || []), l]);
   if (!done.size) return;
   // 두 기기에서 같은 날 레슨을 서로 다른 시간으로 각각 처리함: 처리한 기록은 말없이 빼지 않고 알린다
   if (notes) for (const ds of done.values()) { const a = ds.filter(l => HELD.includes(l.status)), x = a.find(l => mi.has(l.id) && !ti.has(l.id)), y = a.find(l => ti.has(l.id) && !mi.has(l.id)); if (x && y) notes.push({ code: 'day2', mid: x.mid, gid: x.gid, date: x.date, times: [x.time, y.time].sort() }); }
+  const cut = new Set();
   data.lessons = data.lessons.filter(l => {
     if (!isPlan(l) || !l.slotId || l.moved) return true;
-    const ds = (done.get(own(l)) || []).filter(x => x.slotId !== l.slotId); if (!ds.length || ds.some(x => (mi.has(x.id) && mi.has(l.id)) || (ti.has(x.id) && ti.has(l.id)))) return true;
+    const ds = (done.get(own(l)) || []).filter(x => x.slotId !== l.slotId), both = x => (mi.has(x.id) && mi.has(l.id)) || (ti.has(x.id) && ti.has(l.id)); if (ds.every(both)) return true;
+    // 하루 두 번인 회원: 한 기기에 함께 있던 레슨이라도, 다른 기기에서 처리한 것까지 더해 그날 고정 시간 수보다 많아지면 뺀다
+    if (ds.some(both) && data.lessons.filter(x => x.slotId && own(x) === own(l) && !x.moved && !cut.has(x)).length <= data.slots.filter(s => (l.mid ? s.mid === l.mid : s.gid === l.gid) && s.day === wdOf(l.date)).length) return true;
+    cut.add(l); { const o = ds.find(x => !HELD.includes(x.status)); if (notes && o) notes.push({ code: 'dayCut', mid: l.mid, gid: l.gid, date: l.date, time: l.time, t2: o.time }); }   // 쉬기로 한 날의 새 시간 예정이 빠짐
     const s = data.slots.find(s => s.id === l.slotId); if (s) s.skip = [...new Set([...(s.skip || []), l.date])].sort();
     return false;
   });
@@ -722,7 +727,7 @@ export function applyPicks(result, picks, opts = {}) {
   }
   const live = new Set(data.members.map(m => m.id));
   data.slots = data.slots.filter(s => !s.mid || live.has(s.mid));
-  cutEnded(data); dayOnce(data, result.mine, result.theirs);
+  cutEnded(data); dayOnce(data, result.mine, result.theirs, opts.notes);
   return data;
 }
 

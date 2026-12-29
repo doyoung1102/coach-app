@@ -1269,3 +1269,15 @@ test('고정 시간 충돌을 고른 뒤 기준본 없는 옛 내용과 합쳐�
   const s0 = S30(), a = cp30(s0), b = chg31(s0, 'sB', 2, '09:00', 30, 'y'); a.slots.push({ id: 'pA', mid: 'm', day: 2, time: '07:00', dur: 30 }); a.savedAt = 20; const r = Y.merge(s0, a, b); assert.equal(r.conflicts.length, 1); const d = Y.applyPicks(r, { 'm:m': 'mine' }, { now: 9e9 }), was = d.slots.map(s => s.id).sort();
   for (const [m, t] of [[d, s0], [s0, d], [d, b], [b, d]]) { const x = Y.merge(null, m, t); assert.equal(x.conflicts.length, 0); assert.deepEqual(x.data.slots.map(s => s.id).sort(), was); }
 });
+test('하루 두 번인 회원: 한쪽이 시간을 바꾸고 하나를 처리, 다른 쪽이 옛 시간을 처리 → 그날 세 번이 되지 않음', () => {
+  const s0 = S30(); s0.members[0].total = 8; s0.slots = [{ id: 's6', mid: 'm', day: 2, time: '06:00', dur: 30 }, { id: 's18', mid: 'm', day: 2, time: '18:00', dur: 30 }];
+  s0.lessons = [{ id: 'l6', mid: 'm', date: '2027-01-05', time: '06:00', status: 'plan', slotId: 's6' }, { id: 'l18', mid: 'm', date: '2027-01-05', time: '18:00', status: 'plan', slotId: 's18' }];
+  const mk = done => { const a = cp30(s0); a.slots = [a.slots[1], { id: 's20', mid: 'm', day: 2, time: '20:00', dur: 30 }]; L.removeLessons(a, l => l.id === 'l6', 'slot', { now: 5 }); a.lessons.push({ id: 'l20', mid: 'm', date: '2027-01-05', time: '20:00', status: 'plan', slotId: 's20' }); if (done) L.applyStatus(a, a.lessons.find(l => l.id === 'l18'), 'ok', undefined, { now: 6 }); a.savedAt = 20; return a; };
+  const b = cp30(s0); L.applyStatus(b, b.lessons.find(l => l.id === 'l6'), 'ok', undefined, { now: 7 }); b.savedAt = 30;
+  for (const [m, t] of [[mk(1), b], [b, mk(1)]]) { const r = Y.merge(s0, m, t); assert.deepEqual(r.data.lessons.map(l => l.id).sort(), ['l18', 'l6']); assert.ok(r.data.slots.find(s => s.id === 's20').skip.includes('2027-01-05')); }
+  const one = Y.merge(s0, mk(1), cp30(s0)); assert.deepEqual(one.data.lessons.map(l => l.id).sort(), ['l18', 'l20']);   // 다른 쪽이 처리하지 않았으면 그대로 두 번
+});
+test('쉬기로 한 날의 바꾼 시간 예정은 빠지고 알림이 남음', () => {
+  const s0 = S30(), a = chg31(s0, 'sB', 2, '09:00', 30, 'y'), b = cp30(s0); L.applyStatus(b, b.lessons.find(l => l.id === 'b'), 'off', '비', { now: 7 }); b.savedAt = 20;
+  for (const [m, t] of [[a, b], [b, a]]) { const r = Y.merge(s0, m, t); assert.equal(r.data.lessons.filter(l => l.date === '2027-01-05').length, 1); assert.deepEqual(r.notes.filter(n => n.code === 'dayCut').map(n => [n.date, n.time, n.t2]), [['2027-01-05', '09:00', '10:00']]); }
+});

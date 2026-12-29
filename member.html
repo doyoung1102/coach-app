@@ -24,7 +24,7 @@
 --green:light-dark(#1A6B3C,#8FDDB0);--orange:light-dark(#96450C,#F7B987);--red:light-dark(#A9211C,#FFA3A0);--blue:light-dark(#1B4A94,#A9C8FF);--blueSoft:light-dark(#E1EAF9,#1E3152)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Noto Sans KR Variable","Noto Sans KR",system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;letter-spacing:-0.01em;font-variant-numeric:tabular-nums}
-button,input{font:inherit;color:inherit;letter-spacing:inherit}button{cursor:pointer}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}button{cursor:pointer}
 [hidden]{display:none!important}
 :focus-visible{outline:3px solid var(--edge);outline-offset:2px}
 main{max-width:560px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 16px 24px}
@@ -47,6 +47,7 @@ h2{font-size:19px;margin:22px 4px 10px;font-weight:800;letter-spacing:-0.02em}
 .list li{display:flex;align-items:center;gap:10px;padding:14px 18px;min-height:56px}.list li+li{border-top:1px solid var(--line)}
 .list b{font-weight:700;flex:1}.list span{font-size:16px;color:var(--sub);white-space:nowrap}
 .list .ok{color:var(--green)}.list .noshow{color:var(--red)}.list .miss,.list .off{color:var(--orange)}
+.list li>span{text-align:right}.list span small{display:block;font-size:15px}
 .mk{background:var(--blueSoft);color:var(--blue)!important;border-radius:8px;padding:2px 8px;font-weight:700}
 .empty{background:var(--card);border-radius:20px;padding:24px 18px;text-align:center;color:var(--sub);margin-bottom:12px}
 .btn{min-height:54px;padding:0 18px;border-radius:14px;border:0;background:var(--btn);color:var(--onBtn);font-weight:700;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
@@ -67,7 +68,8 @@ h2{font-size:19px;margin:22px 4px 10px;font-weight:800;letter-spacing:-0.02em}
 label{display:block;margin:14px 4px 6px;font-weight:700;font-size:16px}
 input{width:100%;min-width:0;min-height:54px;border-radius:14px;border:1px solid var(--edge);background:var(--card);padding:0 14px;-webkit-appearance:none;appearance:none}
 input[type=password]{min-height:60px;font-size:26px;letter-spacing:.3em;text-align:center}
-input[aria-invalid=true]{border-color:var(--red)}
+select{width:100%;min-width:0;min-height:54px;border-radius:14px;border:1px solid var(--edge);background:var(--card);padding:0 12px;text-overflow:ellipsis}.hm{margin-top:8px}
+input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--red)}
 .pin{color:var(--blue);font-weight:800}
 .steps{margin:10px 0 0;padding-left:24px}.steps li{margin:8px 0}.steps svg{width:22px;height:22px;vertical-align:-5px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .cm{border-top:1px solid var(--line);margin-top:14px;padding-top:4px}.cm:empty{display:none}

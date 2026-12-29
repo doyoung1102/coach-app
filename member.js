@@ -33,6 +33,7 @@ const kst = t => new Date(+t + 9 * 3600e3).toISOString();         // 'YYYY-MM-DD
 const wd = d => DAYS[new Date(d + 'T00:00:00Z').getUTCDay()];
 const long = d => `${+d.slice(5, 7)}월 ${+d.slice(8, 10)}일 ${wd(d)}요일`;
 const short = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)} (${wd(d)})`;
+const md = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`, isD = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
 const today = () => kst(Date.now()).slice(0, 10);
 const plus = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const ended = l => Date.parse(`${l.d}T${l.t}:00+09:00`) + (l.dur || 30) * 60e3 <= Date.now();
@@ -59,7 +60,9 @@ function pinAsk() {
   gate('비밀번호를 넣어 주세요', '처음에 정하신 숫자 6자리예요. 잊으셨으면 코치님께 초기화를 부탁해 주세요.', `<form data-form="login">${pinBox('p1', '비밀번호', 'current-password')}${errBox}<button class="btn pri w">보기</button></form>`);
 }
 
-const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}${holSay(l)}</b>${l.mk ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
+// 보강 날짜 (docs/spec/stage4a.md): mf = 원래 휴강한 날, mt = 휴강한 레슨에 잡힌 보강. 옛 내용에는 없을 수 있다
+const mkSay = l => l.mk && isD(l.mf) ? `<small class="hs">${md(l.mf)}분 보강</small>` : '';
+const row = (l, right) => `<li><b>${short(l.d)} ${esc(l.t)}${mkSay(l)}${holSay(l)}</b>${l.mk && !mkSay(l) ? '<span class="mk">보강</span>' : ''}${right || ''}</li>`;
 const hasNote = n => !!n.t || /^https:\/\//.test(n.v || '') || (/^https:\/\//.test(n.c || '') && n.cx > today());   // 영상이 지워져 보여 줄 것이 없는 노트는 뺀다
 const noteCard = (n, extra = '') => `<div class="card"><div class="k"><span>${n.pin ? '<span class="pin">📌 고정한 노트</span>' : '레슨 노트'}</span><span>${long(n.d)}</span></div>${n.t ? `<p>${esc(n.t)}</p>` : ''}${/^https:\/\//.test(n.v || '') ? `<a class="btn vid" href="${esc(n.v)}" target="_blank" rel="noopener noreferrer">영상 링크 열기</a>` : ''}${/^https:\/\//.test(n.c || '') && n.cx > today() ? `<div class="cv"><button class="btn w" data-act="clip" data-u="${esc(n.c)}">레슨 영상 보기</button><p class="k">${short(n.cx)}에 지워져요</p></div>` : ''}${extra}</div>`;
 function clipShow(b) {
@@ -70,7 +73,7 @@ function clipShow(b) {
   v.onerror = () => { box.innerHTML = '<p>영상을 불러오지 못했어요. 이미 지워졌을 수 있어요.</p>'; };
   box.replaceChildren(v, s); v.play().catch(() => { });
 }
-const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}</span>`);
+const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}${['miss', 'off'].includes(l.st) && isD(l.mt?.d) ? `<small> → ${md(l.mt.d)} ${esc(l.mt.t)} 보강</small>` : ''}</span>`);
 // ---------- 노트 댓글 ----------
 const canCm = n => !!(cms && view.cmt && n.k), cmsOf = k => cms.filter(c => c.k === k);
 const cAt = x => { const a = kst(Date.parse(x)); return `${+a.slice(5, 7)}/${+a.slice(8, 10)} ${a.slice(11, 16)}`; };
@@ -216,11 +219,13 @@ function reqCard(r) {
 const say = () => msg ? `<div class="card" role="status"><b>${esc(msg)}</b></div>` : '';
 function drawForm() {
   const { l, kind } = form, mn = plus(today(), 1), mx = plus(today(), 90);
-  const want = (i, name) => `<div class="g2"><div><label for="d${i}">${name}</label><input id="d${i}" type="date" min="${mn}" max="${mx}"></div><div><label for="t${i}">시간</label><input id="t${i}" type="time" step="1800"></div></div>`;
+  const p2 = n => String(n).padStart(2, '0'), op = (a, u) => `<option value="">${u}</option>${a.map(x => `<option value="${x}">${+x}${u}</option>`).join('')}`;
+  const hs = Array.from({ length: 24 }, (_, i) => p2(i)), ms = [...new Set([0, 10, 20, 30, 40, 50].map(p2).concat(/^\d{2}:\d{2}$/.test(l.t) ? l.t.slice(3) : []))].sort();   // 지금 레슨이 19:15처럼 10분 단위가 아니면 그 분도 고를 수 있게
+  const want = (i, name, say) => `<label for="d${i}">${name}</label><input id="d${i}" type="date" min="${mn}" max="${mx}"><div class="g2 eq hm"><select id="h${i}" aria-label="${say} 시">${op(hs, '시')}</select><select id="m${i}" aria-label="${say} 분">${op(ms, '분')}</select></div>`;
   app.className = 'in'; nav.hidden = false;
   app.innerHTML = `<h1>레슨 변경 신청</h1><p class="place">${long(l.d)} ${esc(l.t)} 레슨</p>
     <form data-form="req" novalidate><div class="g2 eq"><button type="button" class="btn pick" data-kind="move" aria-pressed="${kind === 'move'}">시간 변경</button><button type="button" class="btn pick" data-kind="off" aria-pressed="${kind === 'off'}">이날 못 가요</button></div>
-    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '바꾸고 싶은 날짜')}${want(2, '다른 희망 날짜(선택)')}</div>
+    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '바꾸고 싶은 날짜와 시간', '바꾸고 싶은 시간')}${want(2, '다른 희망(선택)', '다른 희망 시간')}</div>
     <label for="memo">남길 말 (선택)</label><input id="memo" maxlength="100" placeholder="예: 저녁 시간이면 다 괜찮아요">
     <p class="note">코치님이 확인하셔야 확정돼요. 그 전까지는 원래 일정 그대로예요.</p>${errBox}
     <button class="btn pri w">신청하기</button><button type="button" class="txt" data-act="formClose">그만두기</button></form>`;
@@ -234,14 +239,14 @@ const RERR = { late: '오늘 레슨은 여기서 바꿀 수 없어요. 코치님
 function wantErr(l) {
   const el = id => document.getElementById(id), mn = plus(today(), 1), mx = plus(today(), 90), got = [];
   for (const [i, name] of [[1, '첫 번째 희망'], [2, '다른 희망']]) {
-    const d = el('d' + i), t = el('t' + i), dv = d.value, tv = t.value.slice(0, 5), half = d.validity.badInput || t.validity.badInput;   // half: 숫자를 덜 넣은 칸 (값은 비어 보인다)
-    if (i === 2 && !dv && !tv && !half) break;
-    if (!dv || !tv) return { id: (dv ? 't' : 'd') + i, say: i === 1 ? '바꾸고 싶은 날짜와 시간을 둘 다 넣어 주세요.' : '다른 희망은 날짜와 시간을 둘 다 넣거나 둘 다 비워 주세요.' };
+    const d = el('d' + i), h = el('h' + i).value, m = el('m' + i).value, dv = d.value, tv = `${h}:${m}`, half = d.validity.badInput;   // half: 날짜 숫자를 덜 넣은 칸 (값은 비어 보인다)
+    if (i === 2 && !dv && !h && !m && !half) break;
+    if (dv && !h !== !m) return { id: (h ? 'm' : 'h') + i, say: `${name} 시간은 시와 분을 둘 다 골라 주세요.` };
+    if (!dv || !h) return { id: (dv ? 'h' : 'd') + i, say: i === 1 ? '바꾸고 싶은 날짜와 시간을 둘 다 넣어 주세요.' : '다른 희망은 날짜와 시간을 둘 다 넣거나 둘 다 비워 주세요.' };
     if (dv < mn) return { id: 'd' + i, say: `${name} 날짜는 내일부터 고를 수 있어요.` };
     if (dv > mx) return { id: 'd' + i, say: `${name} 날짜는 ${long(mx)}까지 고를 수 있어요.` };
-    if (t.validity.stepMismatch) return { id: 't' + i, say: `${name} 시간은 30분 단위로 골라 주세요. 예: 10:00, 10:30` };
-    if (dv === l.d && tv === l.t) return { id: 't' + i, say: `${name}이 지금 레슨과 같은 시간이에요. 다른 시간으로 바꿔 주세요.` };
-    if (got.includes(dv + tv)) return { id: 't' + i, say: '두 희망이 같은 시간이에요. 하나를 바꾸거나 다른 희망을 비워 주세요.' };
+    if (dv === l.d && tv === l.t) return { id: 'h' + i, say: `${name}이 지금 레슨과 같은 시간이에요. 다른 시간으로 바꿔 주세요.` };
+    if (got.includes(dv + tv)) return { id: 'h' + i, say: '두 희망이 같은 시간이에요. 하나를 바꾸거나 다른 희망을 비워 주세요.' };
     got.push(dv + tv);
   }
   return null;
@@ -250,10 +255,10 @@ async function sendReq(f) {
   const v = id => document.getElementById(id).value, err = document.getElementById('err'), btn = f.querySelector('.pri'), n = seq, wants = [];
   err.textContent = '';
   if (form.kind === 'move') {
-    f.querySelectorAll('#wants input').forEach(x => x.removeAttribute('aria-invalid'));
+    f.querySelectorAll('#wants input, #wants select').forEach(x => x.removeAttribute('aria-invalid'));
     const bad = wantErr(form.l);
     if (bad) { const x = document.getElementById(bad.id); x.setAttribute('aria-invalid', 'true'); x.focus({ preventScroll: true }); err.textContent = bad.say; return; }
-    wants.push({ d: v('d1'), t: v('t1').slice(0, 5) }); if (v('d2')) wants.push({ d: v('d2'), t: v('t2').slice(0, 5) });
+    for (const i of [1, 2]) if (v('d' + i)) wants.push({ d: v('d' + i), t: `${v('h' + i)}:${v('m' + i)}` });
   }
   btn.disabled = true;
   try {
@@ -276,7 +281,7 @@ function draw() {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
       ${next.filter(isAsk).map(holCard).join('')}${rnCard()}
-      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${holSay(next[0])}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
+      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${mkSay(next[0])}${holSay(next[0])}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
       ${cmHome()}${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
