@@ -429,3 +429,28 @@ test('반에 있는데 끝나지 않은 빠진 기간이 남아도(두 기기 �
   const S = G2(), g = S.groups[0], p = g.people[0]; p.outs = [['2026-12-20']]; S.lessons.push({ id: 'k1', gid: 'g1', date: '2026-12-29', time: '20:00', dur: 50, status: 'ok' });
   assert.equal(L.gLeft(S, g, p), 0); L.gOut(S, g, p, '2027-01-02'); assert.deepEqual(p.outs, [['2027-01-02']]); assert.equal(L.gLeft(S, g, p), 0);
 });
+const RN = (o = {}, ls = [['2027-01-05', 'ok']]) => ({ rnAt: '2026-12-30', products: [], payments: [], slots: [], groups: [], hist: [], members: [{ id: 'm', name: '가', total: 1, base: 0, since: '2026-12-01', rest: '', ...o }], lessons: ls.map(([date, status], i) => ({ id: 'r' + i, mid: 'm', date, time: '10:00', dur: 30, status })) });
+test('자리 보류: 마지막 회차 1/5 → 1/12까지, 그 뒤에는 끝났다고만 알리고 회원은 그대로', () => {
+  const S = RN(), m = S.members[0], st = d => L.rnState(S, m, d);
+  assert.deepEqual([st('2027-01-05').until, st('2027-01-05').days, st('2027-01-05').over], ['2027-01-12', 7, false]); assert.deepEqual([st('2027-01-12').days, st('2027-01-12').over], [0, false]); assert.equal(st('2027-01-13').over, true); assert.equal(m.rest, '');
+  L.setRn(S, m, 'think', { today: '2027-01-14', more: true }); assert.deepEqual([st('2027-01-14').until, st('2027-01-14').over, st('2027-01-22').over], ['2027-01-21', false, true]);
+  L.applyStatus(S, S.lessons[0], 'plan', undefined, {}); assert.equal(st('2027-01-14').k, 'soon');              // 마지막 회차를 되돌리면 보류도 사라짐
+});
+test('자리 보류: 기능 전에 다 쓴 회원은 처음 연 날부터, 선결제·쉬는 회원·종료는 묻지 않음, 남은 2회면 없음', () => {
+  const S = RN({}, [['2026-12-02', 'ok']]), m = S.members[0]; assert.equal(L.rnState(S, m, '2026-12-31').until, '2027-01-06');
+  for (const r of ['보류 · 부상', '종료']) assert.equal(L.rnState(S, { ...m, rest: r }, '2026-12-31'), null);
+  S.payments.push({ id: 'p', mid: 'm', date: '2026-12-30', next: true, start: null }); assert.equal(L.rnState(S, m, '2026-12-31'), null); S.payments = []; assert.equal(L.rnState(S, { ...m, total: 3 }, '2026-12-31'), null);
+  const o = RN({ base: 1 }, []); assert.equal(L.rnState(o, o.members[0], '2026-12-31').until, '2027-01-06');       // 레슨 기록 없이 조정으로 0회
+});
+test('재등록 의사: 답은 이번 등록분에만, 재등록하면 비고 되돌리면 돌아옴, 시작일을 바꿔도 따라감, 횟수는 그대로', () => {
+  const S = RN(), m = S.members[0]; L.setRn(S, m, 'go', { today: '2027-01-05' }); assert.equal(L.rnState(S, m, '2027-03-01').k, 'go'); assert.equal(L.leftRaw(S, m), 0); assert.match(L.histLine(S.hist.at(-1)).change, /이어가기/);
+  const tok = L.startRenew(S, m, { p: { k: 'p', c: 4 }, how: '카드', amt: 1, today: '2027-01-06', now: 5e9 }); assert.equal(m.rn, undefined); assert.equal(L.rnState(S, m, '2027-01-06'), null); L.undoRenew(S, tok, { now: 5e9 + 9 }); assert.equal(L.rnOf(m).a, 'go');
+  L.setSince(S, m, '2026-12-05'); assert.equal(L.rnOf(m).a, 'go'); m.since = '2027-02-01'; assert.equal(L.rnOf(m), null);
+});
+test('종료로 빠진 보강·옮긴 레슨·추가 레슨만 찾음 (정규 레슨과 이미 이어간 옛 종료는 아님)', () => {
+  const S = RN({ total: 8 }, []), m = S.members[0]; S.slots = [{ id: 's', mid: 'm', day: 2, time: '10:00', dur: 40 }]; S.gen = ['2027-01'];
+  const P = (id, date, time, o = {}) => ({ id, mid: 'm', date, time, dur: 40, status: 'plan', ...o }); S.lessons = [{ ...P('w', '2026-12-22', '10:00', { slotId: 's', mkId: 'mk' }), status: 'miss' }, P('mk', '2027-01-02', '10:00', { kind: 'makeup', ref: 'w' }), P('r', '2027-01-05', '10:00', { slotId: 's' }), P('v', '2027-01-12', '10:00', { slotId: 's' }), P('x', '2027-01-09', '15:00', { kind: 'extra' })];
+  L.moveLesson(S, S.lessons[3], '2027-01-13', '11:00', { now: 1 }); L.removeLessons(S, l => l.status === 'plan', 'end', { now: 2 });
+  const o = L.cutLessons(S, m, '2026-12-30'); assert.deepEqual(o.map(x => x.id).sort(), ['mk', 'v', 'x']); assert.equal(o.find(x => x.id === 'mk').ref, 'w'); assert.deepEqual(o.find(x => x.id === 'v').moved, { date: '2027-01-12', time: '10:00' }); assert.deepEqual(L.cutLessons(S, m, '2027-01-10').map(x => x.id), ['v']);
+  L.logBack(S, m, false, 3); assert.equal(L.cutLessons(S, m, '2026-12-30').length, 0); L.logBack(S, m, true, 4); assert.equal(L.cutLessons(S, m, '2026-12-30').length, 3);
+});

@@ -61,6 +61,49 @@ export const paidNext = (S, m) => openPrepays(S, m).length > 0;
 // 재등록 대상: 남은 1회 이하이고 선결제 전, 또는 선결제가 있어도 넘겨 썼으면(음수) 계속 대상
 export const needRenew = (S, m) => active(m) && (+m.total || 0) > 0 && ((leftRaw(S, m) <= 1 && !paidNext(S, m)) || leftRaw(S, m) < 0);
 
+// ---------- 재등록 의사 · 자리 보류 7일 (docs/spec/stage3.md) ----------
+// m.rn = { s: 어느 등록분의 답인지(그때의 since), a: 'go' 이어가기 | 'stop' 이번까지만 | 'think' 미정, u?: "더 기다리기"로 늘린 마지막 날 }
+// 보류 기간은 저장하지 않고 마지막 회차 날짜로 계산한다 → 레슨을 되돌리거나 두 기기를 합쳐도 어긋나지 않는다
+// S.rnAt: 이 기능을 처음 연 날. 그 전에 다 쓴 회원은 이날부터 센다
+export const RN_DAYS = 7, RN_LABEL = { go: '이어가기', stop: '이번까지만', think: '미정' };
+const plus = (s, n) => { const [y, m, d] = s.split('-').map(Number); return ymd(new Date(y, m - 1, d + n)); };
+export const rnOf = m => m.rn && m.rn.s === (m.since || '') ? m.rn : null;
+// null(물을 일 없음) 또는 { k: 'soon' 남은 1회 | 'go' | 'stop' | 'hold' 자리 보류, a: 답, until, days: 남은 날(0 = 오늘까지), over: 기간이 끝남 }
+export function rnState(S, m, today) {
+  if (!m || !active(m) || !(+m.total > 0) || paidNext(S, m)) return null;
+  const left = leftRaw(S, m), r = rnOf(m), a = r?.a || '';
+  if (left > 1) return null;
+  if (left === 1) return { k: 'soon', a };
+  if (a === 'go' || a === 'stop') return { k: a, a };
+  const last = S.lessons.reduce((x, l) => inCur(m, l) && HELD.includes(l.status) && l.date > x ? l.date : x, '') || m.since || today;
+  const from = last > (S.rnAt || today) ? last : S.rnAt || today, w = plus(from, RN_DAYS), until = r?.u > w ? r.u : w;
+  return { k: 'hold', a, until, over: today > until, days: Math.max(0, Math.round((Date.parse(until) - Date.parse(today)) / 864e5)) };
+}
+// 답 적기. a가 없으면 지움. more: "7일 더 기다리기"
+export function setRn(S, m, a, { today, more, now = Date.now(), via } = {}) {
+  const from = rnOf(m)?.a;
+  if (a) m.rn = { s: m.since || '', a, ...(more ? { u: plus(today, RN_DAYS) } : {}) }; else delete m.rn;
+  rec(S, { t: now, ev: 'rn', mid: m.id, from: from || undefined, to: a || undefined, u: m.rn?.u, via });
+}
+// 종료하면서 빠진 레슨 가운데 고정 시간으로는 다시 안 생기는 것(보강, 다른 날로 옮긴 레슨, 따로 추가한 레슨). 기록(hist)에서 찾는다
+// 돌려주는 값: 다시 넣을 수 있는 레슨 모양. home: 옮기기 전 날짜, ref: 보강의 원래 레슨 id
+export function cutLessons(S, m, today) {
+  const E = (S.hist || []).filter(e => e.mid === m.id).sort((a, b) => a.t - b.t); let drop = null, keep = null;
+  for (const e of E) if (e.ev === 'drop' && e.via === 'end') drop = e; else if (e.ev === 'back') { if (e.undo) drop = keep; else { keep = drop; drop = null; } }   // 이미 이어간 뒤의 옛 종료는 쓰지 않는다
+  const wd = d => { const [y, mo, x] = d.split('-').map(Number); return new Date(y, mo - 1, x).getDay(); }, have = new Set(S.lessons.map(l => l.id)), slotAt = (d, t) => (S.slots || []).find(s => s.mid === m.id && s.day === wd(d) && s.time === t), out = [];
+  for (const it of drop?.items || []) {
+    if (it.date < today || have.has(it.lid)) continue;
+    const l = { id: it.lid, mid: m.id, date: it.date, time: it.time, status: 'plan' }, src = S.lessons.find(x => x.mid === m.id && x.mkId === it.lid);
+    const mv = (S.hist || []).filter(e => e.ev === 'move' && e.lid === it.lid).sort((a, b) => a.t - b.t);
+    if (src) { out.push({ ...l, dur: +src.dur || 30, kind: 'makeup', ref: src.id }); continue; }
+    const s = mv.length && slotAt(mv[0].fd, mv[0].ft);
+    if (s) { if (s && (mv[0].fd !== it.date || mv[0].ft !== it.time)) out.push({ ...l, dur: +s.dur || 30, slotId: s.id, moved: { date: mv[0].fd, time: mv[0].ft } }); continue; }
+    if (!slotAt(it.date, it.time)) out.push({ ...l, dur: 0, kind: 'extra' });
+  }
+  return out;
+}
+export function logBack(S, m, undo, now = Date.now()) { rec(S, { t: now, ev: 'back', mid: m.id, undo: undo || undefined }); }
+
 // ---------- 등록분 첫 레슨 옆 결제 표시 ----------
 // 이번 등록분을 시작한 결제: 재등록 때 start 표시를 한 결제, 없으면(옛 데이터) 시작일과 같은 날의 선결제 아닌 결제
 export function startPay(S, m) {
@@ -207,6 +250,7 @@ export function setSince(S, m, date, opts = {}) {
   if (!sinceOk(S, m, date)) return { err: 'held' };
   const l0 = leftRaw(S, m), sp = startPay(S, m);
   for (const p of openPrepays(S, m)) if (!('start' in p)) p.start = null;   // 옛 선결제가 시작일이 바뀌어도 "안 쓴 선결제"로 남게
+  const rn = rnOf(m); if (rn) rn.s = date;       // 재등록 의사는 같은 등록분을 따라간다
   m.since = m.begin = date;                      // begin: 재등록이 아니라 코치가 정한 시작일이라는 표시
   if (sp && !sp.next) sp.start = date; else if (sp?.start) sp.start = date;                       // 이 등록분을 시작한 결제 표시가 함께 따라가게
   rec(S, { t: now, ev: 'since', mid: m.id, from, to: date, via: 'adj', l0, l1: leftRaw(S, m) });
@@ -267,6 +311,7 @@ export function startRenew(S, m, { p, how, amt, disc, today, now = Date.now(), p
   preL.forEach(l => l.pre = true);
   Object.assign(m, { plan: p.k, total: p.c, base: 0, since: today, due: false });
   if (carry) m.carry = carry; else delete m.carry;
+  delete m.rn;                                    // 새 등록분: 재등록 의사는 다시 묻는다 (되돌리면 prevM에서 돌아옴)
   let pay;
   if (prepay) { pay = prepay; pay.start = today; }
   else { pay = { id: uid('p'), mid: m.id, date: payDay, how, plan: p.k, amt, disc, start: today }; S.payments.push(pay); }
@@ -439,6 +484,8 @@ export function histLine(e) {
   else if (ev === 'gbase') change = '남은 횟수 직접 고침';
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;
   else if (ev === 'mdel') change = '회원 삭제';
+  else if (ev === 'rn') { change = e.to ? `재등록 의사 · ${RN_LABEL[e.to] || e.to}${e.u ? ` (${md(e.u)}까지 더 기다림)` : ''}` : '재등록 의사 지움'; if (e.via === 'undo') kind = '되돌림'; }
+  else if (ev === 'back') { change = e.undo ? '다시 이어가기 취소' : '종료한 회원 다시 이어가기'; if (e.undo) kind = '되돌림'; }
   // 동기화 (sync.js). 이름·전화번호는 기록에 없다
   else if (ev === 'sync') change = '다른 기기 내용과 합침';
   else if (ev === 'syncPick') { change = `동기화: ${e.pick || (e.side === 'mine' ? '이 기기' : '다른 기기')} 쪽 고름${e.del ? ' (삭제)' : ''}${e.dropped?.length ? ` · 고르지 않은 쪽 결제 ${e.dropped.length}건 (${e.dropped.map(p => `${md(p.date)} ${p.how || ''} ${Math.round(+p.amt || 0).toLocaleString('ko-KR')}원`.replace(/\s+/g, ' ')).join(', ')})` : ''}`; }

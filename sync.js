@@ -3,7 +3,7 @@
 // 원칙: 기록(hist)은 절대 잃지 않는다. 돈과 직결된 내용(같은 회원의 등록·결제·레슨 처리)이 양쪽에서 다르게 바뀌면
 //       마음대로 고르지 않고 충돌로 돌려준다. 이름·전화번호를 console에 찍지 않는다.
 
-import { leftRaw, startRenew, applyStatus, autoStartFor, gPid, gLeft } from './logic.js';
+import { leftRaw, startRenew, applyStatus, autoStartFor, gPid, gLeft, isEnd } from './logic.js';
 import { mergeCt, mergeAgain } from './again.js';
 
 // 데이터에 붙는 동기화 칸 (내용 비교에서 뺀다)
@@ -117,6 +117,10 @@ export function merge(base, mine, theirs, opts = {}) {
       for (const n of O.lessons) if (home(n) && !xL.has(n.id) && !bl.has(n.id) && old.has(home(n))) { re.set(n.id, old.get(home(n))); old.delete(home(n)); }
       if (re.size) for (const l of O.lessons) for (const k of ['id', 'ref', 'mkId']) if (re.has(l[k])) l[k] = re.get(l[k]);
     } }
+  // 두 기기에서 같은 회원(반)의 같은 요일·시간을 각각 새로 넣었으면 하나로 맞춘다. 안 맞추면 고정 시간과 레슨이 두 벌이 되어 두 번 차감된다
+  { const bs = byId(B?.slots || []), k = s => [s.mid || '', s.gid || '', s.day, s.time].join('|'), ms = byId(M.slots), ts = byId(T.slots), tn = new Map(T.slots.filter(s => !bs.has(s.id) && !ms.has(s.id)).map(s => [k(s), s]));
+    for (const s of M.slots) { const t = !bs.has(s.id) && !ts.has(s.id) && tn.get(k(s)); if (!t) continue; tn.delete(k(s));
+      const id = String(s.id) < String(t.id) ? s.id : t.id; for (const [X, old] of [[M, s.id], [T, t.id]]) if (old !== id) for (const l of X.lessons) if (l.slotId === old) l.slotId = id; s.id = t.id = id; } }
   const notes = [], conf = new Map();
   const sm = +M.savedAt || 0, st = +T.savedAt || 0;
   const lww = (mv, tv) => sm > st ? mv : st > sm ? tv : (stable(mv) >= stable(tv) ? mv : tv);
@@ -182,6 +186,8 @@ export function merge(base, mine, theirs, opts = {}) {
     return out;
   };
   const touchM = touched(M), touchT = touched(T);
+  // 이 회원을 한쪽에서만 새로 "다시 이어가기" 했는지 (기록 back)
+  const newBack = id => { const h = S => (S?.hist || []).filter(e => e.ev === 'back' && e.mid === id).map(histKey), a = h(M), b = h(T), o = new Set(h(B)); return a.some(k => !o.has(k) && !b.includes(k)) || b.some(k => !o.has(k) && !a.includes(k)); };
   // 2자 비교: 회원마다 한쪽 기록이 다른 쪽 기록을 모두 포함하면(다른 쪽이 모르는 기록이 없음) 그쪽이 그 회원의 최신
   const lead = new Map();
   if (two) {
@@ -297,6 +303,10 @@ export function merge(base, mine, theirs, opts = {}) {
       if (m.notes || t.notes) out.notes = mergeNotes(b ? b.notes || [] : null, m.notes || [], t.notes || []);
       const both = k => m[k] && t[k] && !eq(m[k], t[k]) && !eq(m[k], b?.[k]) && !eq(t[k], b?.[k]);   // 이전 회원 연락 표시·동의는 한쪽을 버리지 않고 합친다
       if (both('ct')) out.ct = mergeCt(m.ct, t.ct); if (both('again')) out.again = mergeAgain(m.again, t.again);
+      if (!b && !!m.rn !== !!t.rn) out.rn = clone(m.rn || t.rn);   // 기준본이 없으면 재등록 답이 있는 쪽을 남긴다 (옛 등록분의 답은 쓰이지 않음)
+      if (!b && lead.has(id) && isEnd(m) !== isEnd(t)) {   // 기준본이 없어도 종료·이어가기가 기록에 있으면 그쪽을 따른다
+        const x = lead.get(id) === 'mine' ? m : t; if (isEnd(x) || newBack(id)) for (const k of ['rest', 'endAt', 'ct', 'keepTo']) if (x[k] === undefined) delete out[k]; else out[k] = clone(x[k]);
+      }
       for (const k of MONEY) if (mside[k] !== undefined) out[k] = clone(mside[k]);
       for (const k of Object.keys(out)) if (!MONEY.includes(k) && !['notes', 'ct', 'again'].includes(k) && !eq(m[k], t[k]) && (!b || (!eq(m[k], b[k]) && !eq(t[k], b[k])))) notes.push({ code: 'lww', mid: id, field: k });
       members.push(out);
@@ -344,6 +354,13 @@ export function merge(base, mine, theirs, opts = {}) {
       }
     }
   }
+  // 한쪽은 종료, 다른 쪽은 재등록·결제 → 묻는다 (결제한 회원이 말없이 종료되지 않게)
+  for (const [X, O, k] of [[mMem, tMem, 'theirs'], [tMem, mMem, 'mine']]) for (const [id, x] of X) {
+    const o = O.get(id), b = bMem.get(id); if (!o || isEnd(o)) continue;
+    const sl = S => S.slots.filter(s => s.mid === id).map(s => [s.day, s.time, +s.dur || 30].join('|')).sort().join(), diff = sl(M) !== sl(T);
+    // 기준본에서 종료였던 회원을 양쪽에서 서로 다른 시간으로 이어갔거나, 기준본 없이 한쪽만 종료여도 묻는다 (안 물으면 매주 두 번씩 잡힌다)
+    if (b ? (isEnd(x) ? !isEnd(b) && chg[k].money.has(id) : isEnd(b) && diff) : isEnd(x) && (diff || !lead.has(id))) { addConf('m:' + id, 'edit'); conf.get('m:' + id).end = true; }
+  }
   const bundle = (S, mid) => stable({ m: (S.members.find(x => x.id === mid) || null) && money(S.members.find(x => x.id === mid)), p: S.payments.filter(x => x.mid === mid).sort((a, b) => String(a.id) < String(b.id) ? -1 : 1), l: S.lessons.filter(x => x.mid === mid).map(x => [x.id, proc(x)]).sort() });
   for (const mid of [...new Set([...chg.mine.money, ...chg.theirs.money])].sort()) {
     if (conf.has('m:' + mid) || (!mMem.has(mid) && !tMem.has(mid)) || lead.has(mid)) continue;
@@ -380,6 +397,19 @@ export function merge(base, mine, theirs, opts = {}) {
     if (two && !notes.some(n => n.code === 'slotsUnion')) notes.push({ code: 'slotsUnion' });
     slots.push(clone(x));
   }
+
+  // 양쪽에서 각각 만든 같은 고정 시간: 한쪽이 옮기거나 빼 둔 날(skip)에 다른 쪽이 만들어 둔 정규 예정은 뺀다
+  { const out = (l, own, oS) => isPlan(l) && !l.moved && l.slotId && l.kind !== 'makeup' && !bL.has(l.id) && !own.has(l.id) && oS.get(l.slotId)?.skip?.includes(l.date) && !bS.get(l.slotId)?.skip?.includes(l.date);
+    for (let i = lessons.length - 1; i >= 0; i--) if (out(lessons[i], tL, tS) || out(lessons[i], mL, mS)) lessons.splice(i, 1); }
+
+  // 한쪽이라도 새로 이어갔는데 합친 고정 시간이 양쪽 어느 것과도 다르면 묻는다 (옛 시간과 새 시간이 섞여 매주 두 번씩 잡히지 않게)
+  { const sk = (a, id) => a.filter(s => s.mid === id).map(s => [s.day, s.time, +s.dur || 30].join('|')).sort().join();
+    for (const x of members) { const id = x.id, c = conf.get('m:' + id); if (c?.type === 'del' || c?.end || !mMem.has(id) || !tMem.has(id) || !newBack(id)) continue;
+      const k = sk(slots, id); if (k === sk(M.slots, id) || k === sk(T.slots, id)) continue;
+      if (isEnd(x)) {                                // 종료한 회원은 앞날 레슨이 없으니 묻지 않고, 마지막으로 이어갔던 쪽의 시간으로 둔다
+        const at = S => Math.max(0, ...S.hist.filter(e => e.ev === 'back' && e.mid === id).map(e => +e.t || 0)), X = at(M) > at(T) ? M : T;
+        for (let i = slots.length - 1; i >= 0; i--) if (slots[i].mid === id) slots.splice(i, 1); slots.push(...X.slots.filter(s => s.mid === id).map(clone));
+      } else { addConf('m:' + id, 'edit'); conf.get('m:' + id).end = true; } } }
 
   // ----- 그룹반 (통째로) -----
   const groups = [];
@@ -425,6 +455,7 @@ export function merge(base, mine, theirs, opts = {}) {
     const v = field(B?.[k], M[k], T[k]);
     if (v !== undefined) data[k] = clone(v);
   }
+  { const a = [M.rnAt, T.rnAt].filter(Boolean).sort()[0]; if (a) data.rnAt = a; }   // 자리 보류를 처음 연 날은 이른 쪽
   // 이미 지운 회원의 고정 시간은 남기지 않는다
   const live = new Set(members.map(m => m.id));
   Object.assign(data, { members, lessons, payments, slots: slots.filter(s => !s.mid || live.has(s.mid) || conf.has('m:' + s.mid)), groups, products, gen, hist });
@@ -452,7 +483,7 @@ const RP_FIELDS = ['status', 'why', 'at', 'num', 'pre', 'mkId'];
 const RP_ORDER = { prepay: 0, renew: 1, settle: 2, st: 3 };
 function replayMember({ B, M, T, mid, lessons, products }) {
   const bKeys = new Set(B.hist.map(histKey));
-  const evsOf = S => S.hist.filter(e => e && e.mid === mid && !bKeys.has(histKey(e)));
+  const evsOf = S => S.hist.filter(e => e && e.mid === mid && e.ev !== 'rn' && !bKeys.has(histKey(e)));
   const em = evsOf(M), et = evsOf(T);
   const kinds = es => new Set(es.map(e => e.ev || 'st'));
   const km = kinds(em), kt = kinds(et);
@@ -587,6 +618,14 @@ function applyBundle(data, c, X, O) {
     data.slots = data.slots.filter(s => s.mid !== mid).concat(X.slots.filter(s => s.mid === mid).map(clone));
     return;
   }
+  if (c.end) {                                     // 종료 ↔ 재등록: 예정 레슨과 고정 시간도 고른 쪽대로 (처리한 레슨은 남긴다)
+    data.lessons = data.lessons.filter(l => l.mid !== mid || !isPlan(l)); const has = new Set(data.lessons.map(l => l.id));
+    data.lessons.push(...[...xl.values()].filter(l => isPlan(l) && !has.has(l.id)).map(clone));
+    data.slots = data.slots.filter(s => s.mid !== mid).concat(X.slots.filter(s => s.mid === mid).map(clone));
+    // 보강 표시는 남은 레슨에 맞춘다 (빠진 보강을 가리키면 보강 대기 목록에 안 나온다)
+    const ids = new Set(data.lessons.map(l => l.id));
+    for (const l of data.lessons) if (l.mid === mid && l.mkId !== xl.get(l.id)?.mkId || l.mid === mid && l.mkId && !ids.has(l.mkId)) { const k = xl.get(l.id)?.mkId; if (k && ids.has(k)) l.mkId = k; else if (l.mkId && !ids.has(l.mkId)) delete l.mkId; }
+  }
   for (const l of data.lessons) {
     if (l.mid !== mid) continue;
     const x = xl.get(l.id);
@@ -619,6 +658,7 @@ export function applyPicks(result, picks, opts = {}) {
     const l0 = before ? leftRaw(result.mine, before) : undefined;
     applyBundle(data, c, X, side === 'mine' ? result.theirs : result.mine);
     const after = c.kind === 'm' ? data.members.find(m => m.id === c.id) : null;
+    if (c.end) { const dead = deletedByHist(data.hist).lessons; for (const l of data.lessons) if (l.mid === c.id && dead.has(l.id)) data.hist.push({ t: now, ev: 'undel', lid: l.id, mid: l.mid, date: l.date, time: l.time, from: 'del', to: l.status, k: 'proc', via: 'undo' }); }   // 종료로 지웠다는 기록이 나중에 이 레슨을 다시 지우지 않게
     const dropped = droppedPays(result, c.key, side).map(payBrief);
     const e = { t: now, ev: 'syncPick', [c.kind === 'm' ? 'mid' : 'gid']: c.id, side, pick: sideName(X, side), del: c.type === 'del' && !(c.kind === 'm' ? after : data.groups.find(g => g.id === c.id)) ? true : undefined, l0, l1: after ? leftRaw(data, after) : undefined, dropped: dropped.length ? dropped : undefined };
     for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
@@ -670,7 +710,7 @@ export function conflictCard(result, key) {
     const pays = X.payments.filter(p => p.mid === c.id).sort((a, b) => String(a.date).localeCompare(String(b.date)))
       .filter(p => p.date >= (m.since || '0') || p.start === m.since || (p.next && !p.start) || !oIds.has(p.id) || !eq(p, oIds.get(p.id)))
       .map(p => ({ date: p.date, how: p.how, amt: p.amt, next: !!p.next, unused: !!p.next && !p.start, only: !oIds.has(p.id) }));
-    return { ...base, deleted: false, total: m.total, since: m.since, plan: m.plan, left: am ? leftRaw(after, am) : null, pays,
+    return { ...base, deleted: false, ended: isEnd(m), slots: c.end && !isEnd(m) ? X.slots.filter(s => s.mid === c.id).map(s => ({ day: s.day, time: s.time })) : undefined, total: m.total, since: m.since, plan: m.plan, left: am ? leftRaw(after, am) : null, pays,
       // 고른 뒤 실제 결과의 레슨 상태 (결정 7: 카드는 고른 뒤 결과를 그대로 보인다)
       lessons: [...new Set([...c.lids, ...(c.show || [])])].map(id => after.lessons.find(l => l.id === id) || { date: (X.lessons.find(l => l.id === id) || O.lessons.find(l => l.id === id) || {}).date, status: 'none' }).filter(l => l.date).sort((a, b) => String(a.date).localeCompare(String(b.date))).map(l => ({ date: l.date, time: l.time, status: l.status })) };
   };

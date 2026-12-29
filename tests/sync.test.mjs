@@ -1183,3 +1183,51 @@ test('한쪽에서 반원을 빼고 다른 쪽에서 그 뒤 수업을 진행·�
   b.lessons.push({ id: 'x2', gid: 'g1', date: '2026-12-30', time: '20:00', dur: 50, status: 'ok' }); b.groups[0].people[0].abs = ['2026-12-15']; b.savedAt = 21;
   for (const r of [Y.merge(gB(), a, b), Y.merge(gB(), b, a)]) { assert.equal(r.conflicts.length, 0); const p = r.data.groups[0].people[0]; assert.equal(p.out, true); assert.equal(gl(r.data), 1); assert.deepEqual(p.abs, ['2026-12-15']); }
 });
+test('자리 보류: 처음 연 날은 이른 쪽, 한쪽 답과 다른 쪽 레슨 처리는 함께 남고, 재등록과 겹치면 옛 답은 쓰지 않음', () => {
+  const s0 = { ...gB(), members: [{ id: 'm', name: '가', total: 2, base: 0, since: '2026-12-01', rest: '', plan: 'p' }], products: [{ k: 'p', c: 4, f: 1 }], lessons: [{ id: 'a', mid: 'm', date: '2026-12-22', time: '10:00', status: 'ok', at: 1 }, { id: 'b', mid: 'm', date: '2026-12-29', time: '10:00', status: 'plan' }], payments: [], hist: [], savedAt: 1 };
+  const cp = () => JSON.parse(JSON.stringify(s0)), a = cp(), b = cp(); a.rnAt = '2026-12-31'; b.rnAt = '2026-12-30'; a.savedAt = 30; b.savedAt = 20;
+  L.setRn(a, a.members[0], 'think', { today: '2026-12-29', now: 5 }); L.processLesson(b, b.lessons[1], 'ok', undefined, { now: Date.parse('2026-12-29T12:00'), today: '2026-12-29' });
+  for (const r of [Y.merge(s0, a, b), Y.merge(s0, b, a)]) { assert.equal(r.conflicts.length, 0); assert.equal(r.data.rnAt, '2026-12-30'); const x = L.rnState(r.data, r.data.members[0], '2026-12-31'); assert.deepEqual([x.k, x.a, x.until], ['hold', 'think', '2027-01-06']); }
+  const c = cp(); c.lessons[1].status = 'ok'; const d = JSON.parse(JSON.stringify(c)), e = JSON.parse(JSON.stringify(c)); L.setRn(d, d.members[0], 'stop', { today: '2026-12-30', now: 6 }); L.startRenew(e, e.members[0], { p: { k: 'p', c: 4 }, how: '카드', amt: 1, today: '2026-12-30', now: 7e9 });
+  const r = Y.merge(c, d, e); assert.equal(r.conflicts.length, 0); assert.equal(L.rnState(r.data, r.data.members[0], '2026-12-31'), null); assert.equal(L.leftRaw(r.data, r.data.members[0]), 4);
+});
+const S30 = () => ({ members: [{ id: 'm', name: '가', total: 1, base: 0, since: '2026-12-01', rest: '', plan: 'p' }], products: [{ k: 'p', c: 8, f: 1 }], slots: [{ id: 's', mid: 'm', day: 2, time: '10:00', dur: 30 }], groups: [], payments: [], hist: [], gen: ['2026-12', '2027-01'], savedAt: 1,
+  lessons: [{ id: 'a', mid: 'm', date: '2026-12-22', time: '10:00', status: 'ok', at: 1, slotId: 's' }, { id: 'b', mid: 'm', date: '2027-01-05', time: '10:00', status: 'plan', slotId: 's' }, { id: 'c', mid: 'm', date: '2027-01-14', time: '11:00', status: 'plan', kind: 'extra' }] }), cp30 = x => JSON.parse(JSON.stringify(x));
+const end30 = (S, now) => { S.members[0].rest = '종료'; S.members[0].endAt = '2026-12-29'; L.removeLessons(S, l => l.status === 'plan' && l.date > '2026-12-29', 'end', { now }); };
+test('한쪽 재등록 결제 + 다른 쪽 종료 → 묻고, 고른 쪽대로 레슨도 남거나 빠짐. 다시 합쳐도 그대로', () => {
+  for (const base of [S30(), null]) { const a = S30(), b = S30(); L.startRenew(a, a.members[0], { p: { k: 'p', c: 8 }, how: '카드', amt: 1, today: '2026-12-29', now: 8e9 }); a.savedAt = 20; end30(b, 8e9 + 5); b.savedAt = 30;
+    for (const [m, t, ren] of [[a, b, 'mine'], [b, a, 'theirs']]) { const r = Y.merge(base, m, t); assert.deepEqual(r.conflicts.map(c => c.key), ['m:m']); const card = Y.conflictCard(r, 'm:m'); assert.equal(card[ren].ended, false); assert.equal(card[ren === 'mine' ? 'theirs' : 'mine'].ended, true);
+      const d = Y.applyPicks(r, { 'm:m': ren }, { now: 9e9 }); assert.equal(d.members[0].rest, ''); assert.equal(d.payments.length, 1); assert.deepEqual(d.lessons.map(l => l.id).sort(), ['a', 'b', 'c']); assert.equal(Y.merge(null, d, b).data.lessons.filter(l => l.id === 'c').length, 1);
+      const e = Y.applyPicks(r, { 'm:m': ren === 'mine' ? 'theirs' : 'mine' }, { now: 9e9 }); assert.equal(e.members[0].rest, '종료'); assert.deepEqual(e.lessons.map(l => l.id), ['a']); } }
+});
+test('두 기기에서 같은 회원의 같은 요일·시간을 새로 넣음 → 고정 시간과 레슨은 한 벌, 방향이 달라도 같음', () => {
+  const s0 = S30(); end30(s0, 5); const mk = (id, l, sv) => { const x = cp30(s0); x.members[0].rest = ''; x.slots = [{ id, mid: 'm', day: 2, time: '07:00', dur: 30 }]; x.lessons.push({ id: l + 1, mid: 'm', date: '2027-01-05', time: '07:00', status: 'plan', slotId: id }, { id: l + 2, mid: 'm', date: '2027-01-12', time: '07:00', status: 'plan', slotId: id }); x.savedAt = sv; return x; };
+  const a = mk('sA', 'x', 20), b = mk('sB', 'y', 30); b.lessons.at(-1).status = 'ok';
+  for (const base of [s0, null]) { const o = [Y.merge(base, a, b), Y.merge(base, b, a)].map(r => { assert.equal(r.conflicts.length, 0); const sl = r.data.slots.filter(s => s.time === '07:00'); assert.equal(sl.length, 1); const ls = r.data.lessons.filter(l => l.time === '07:00'); assert.equal(ls.length, 2); assert.ok(ls.every(l => l.slotId === sl[0].id)); assert.equal(ls.filter(l => l.status === 'ok').length, 1); return sl[0].id; }); assert.equal(o[0], o[1]); }
+});
+test('기준본이 없어도 한쪽에만 있는 재등록 답은 남음', () => { const a = S30(), b = S30(); L.setRn(a, a.members[0], 'go', { today: '2026-12-29', now: 5 }); a.savedAt = 5; b.savedAt = 9; assert.equal(Y.merge(null, a, b).data.members[0].rn.a, 'go'); assert.equal(Y.merge(null, b, a).data.members[0].rn.a, 'go'); });
+const back30 = (s0, id, time, sv, pre) => { const x = cp30(s0); x.members[0].rest = ''; x.slots = [{ id, mid: 'm', day: 2, time, dur: 30 }]; for (const d of ['05', '12', '19']) x.lessons.push({ id: pre + d, mid: 'm', date: '2027-01-' + d, time, status: 'plan', slotId: id }); x.savedAt = sv; return x; };
+test('종료한 회원을 두 기기에서 서로 다른 시간으로 이어감 → 묻고, 고른 쪽 시간만 남음', () => {
+  const s0 = S30(); end30(s0, 5);
+  for (const base of [s0]) for (const t of ['07:00', '10:00']) { const a = back30(s0, 'sA', '09:00', 20, 'x'), b = back30(s0, t === '10:00' ? 's' : 'sB', t, 30, 'y'); a.lessons.push({ id: 'mkA', mid: 'm', date: '2027-01-08', time: '08:00', status: 'plan', kind: 'makeup', ref: 'w' }, { id: 'w', mid: 'm', date: '2026-12-15', time: '10:00', status: 'miss', mkId: 'mkA' });
+    b.lessons.push({ id: 'w', mid: 'm', date: '2026-12-15', time: '10:00', status: 'miss' });
+    for (const [m, th, sideA] of [[a, b, 'mine'], [b, a, 'theirs']]) { const r = Y.merge(base, m, th); assert.deepEqual(r.conflicts.map(c => c.key), ['m:m']); assert.deepEqual(Y.conflictCard(r, 'm:m')[sideA].slots, [{ day: 2, time: '09:00' }]);
+      const d = Y.applyPicks(r, { 'm:m': sideA }, { now: 9e9 }); assert.deepEqual(d.slots.map(s => s.time), ['09:00']); assert.deepEqual([...new Set(d.lessons.filter(l => l.slotId && l.status === 'plan').map(l => l.time))], ['09:00']); assert.equal(d.lessons.find(l => l.id === 'w').mkId, 'mkA');
+      const e = Y.applyPicks(r, { 'm:m': sideA === 'mine' ? 'theirs' : 'mine' }, { now: 9e9 }); assert.deepEqual(e.slots.map(s => s.time), [t]); assert.equal(e.lessons.filter(l => l.status === 'plan').length, 3); assert.equal(e.lessons.find(l => l.id === 'w').mkId, undefined); } }
+});
+test('같은 새 시간으로 이어간 뒤 한쪽이 한 레슨을 옮김 → 그 주는 한 번', () => {
+  const s0 = S30(); end30(s0, 5); const a = back30(s0, 'sA', '07:00', 20, 'x'), b = back30(s0, 'sB', '07:00', 30, 'y'); L.moveLesson(a, a.lessons.find(l => l.id === 'x12'), '2027-01-13', '11:00', { now: 6 });
+  for (const base of [s0, null]) for (const [m, t] of [[a, b], [b, a]]) { const r = Y.merge(base, m, t); assert.equal(r.conflicts.length, 0); assert.deepEqual(r.data.lessons.filter(l => l.slotId && l.status === 'plan').map(l => l.date).sort(), ['2027-01-05', '2027-01-13', '2027-01-19']); assert.equal(r.data.slots.length, 1); }
+});
+test('기준본 없이 한쪽은 종료, 한쪽은 다른 시간으로 이어감 → 묻고 한 벌만', () => { const s0 = S30(); end30(s0, 5); const a = back30(s0, 'sA', '09:00', 20, 'x'); L.logBack(a, a.members[0], false, 9);
+  for (const [m, t, k] of [[a, s0, 'mine'], [s0, a, 'theirs']]) { const r = Y.merge(null, m, t); assert.equal(r.conflicts.length, 1); const d = Y.applyPicks(r, { 'm:m': k }, { now: 9e9 }); assert.equal(d.members[0].rest, ''); assert.deepEqual(d.slots.map(s => s.time), ['09:00']); assert.equal(d.lessons.filter(l => l.status === 'plan').length, 3); } });
+test('한쪽만 이어가도 옛 시간과 새 시간이 섞이면 묻고, 고른 쪽 시간만 남음. 섞이지 않으면 안 물음', () => {
+  const s0 = S30(), e0 = S30(); end30(e0, 5); const back = (id, t, sv, pre, at) => { const x = back30(e0, id, t, sv, pre); L.logBack(x, x.members[0], false, at); return x; };
+  const mv = cp30(s0); L.moveLesson(mv, mv.lessons.find(l => l.id === 'b'), '2027-01-06', '11:00', { now: 7 }); mv.savedAt = 25;            // 기준본 활동: 다른 쪽은 레슨 하나를 옮김
+  const re = back('sA', '07:00', 26, 'x', 8); end30(re, 9);                                                                                  // 기준본 종료: 이어갔다가 다시 종료
+  for (const [base, a, b] of [[s0, mv, back('sB', '09:00', 30, 'y', 10)], [e0, re, back('sB', '06:00', 30, 'y', 10)]]) for (const [m, t, k] of [[a, b, 'theirs'], [b, a, 'mine']]) {
+    const r = Y.merge(base, m, t); assert.deepEqual(r.conflicts.map(c => c.key), ['m:m']); const d = Y.applyPicks(r, { 'm:m': k }, { now: 9e9 }), want = b.slots.map(s => s.time); assert.deepEqual(d.slots.map(s => s.time), want); assert.deepEqual([...new Set(d.lessons.filter(l => l.status === 'plan' && l.slotId).map(l => l.time))], want); assert.equal(Y.merge(d, d, cp30(d)).conflicts.length, 0); }
+  const only = back('sB', '09:00', 30, 'y', 10); for (const [m, t] of [[e0, only], [only, e0]]) { const r = Y.merge(e0, m, t); assert.equal(r.conflicts.length, 0); assert.deepEqual(r.data.slots.map(s => s.time), ['09:00']); }
+});
+test('기준본 없음: 종료 기록이 있는 쪽을 따름 (다른 쪽이 다른 일로 나중에 저장해도)', () => { const a = S30(), b = S30(); a.savedAt = 99; end30(b, 5); b.savedAt = 9;
+  for (const [m, t] of [[a, b], [b, a]]) { const r = Y.merge(null, m, t); assert.equal(r.conflicts.length, 0); assert.equal(r.data.members[0].rest, '종료'); assert.equal(r.data.members[0].endAt, '2026-12-29'); assert.deepEqual(r.data.lessons.map(l => l.id), ['a']); } });
