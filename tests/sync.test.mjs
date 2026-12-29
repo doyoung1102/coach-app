@@ -1281,3 +1281,35 @@ test('쉬기로 한 날의 바꾼 시간 예정은 빠지고 알림이 남음', 
   const s0 = S30(), a = chg31(s0, 'sB', 2, '09:00', 30, 'y'), b = cp30(s0); L.applyStatus(b, b.lessons.find(l => l.id === 'b'), 'off', '비', { now: 7 }); b.savedAt = 20;
   for (const [m, t] of [[a, b], [b, a]]) { const r = Y.merge(s0, m, t); assert.equal(r.data.lessons.filter(l => l.date === '2027-01-05').length, 1); assert.deepEqual(r.notes.filter(n => n.code === 'dayCut').map(n => [n.date, n.time, n.t2]), [['2027-01-05', '09:00', '10:00']]); }
 });
+
+// ---------- v34 그룹 보강 (docs/spec/stage4b.md) ----------
+const gmB = (x = {}) => { const S = clone(baseState()); S.groups[0].people = ['가', '나'].map(n => ({ name: n, total: 4, base: 0, since: '2026-12-01', abs: ['2026-12-05'], mk: [] })); S.lessons.push({ id: 'k', gid: 'g1', date: '2026-12-20', time: '19:00', dur: 50, status: 'plan', who: ['i0', 'i1'], ...x }); return S; };
+const gmLeft = d => d.groups[0].people.map(p => L.gLeft(d, d.groups[0], p));
+test('v34: 한 기기에서 진행한 그룹 보강은 온 사람까지 그대로 합쳐짐', () => {
+  const m = gmB(), t = gmB(); L.gmGo(t, t.lessons.at(-1), ['i1'], { now: 5 }); m.groups[0].name = '새이름';
+  for (const [b, x, y] of [[gmB(), m, t], [gmB(), t, m], [null, m, t], [null, t, m]]) { const r = Y.merge(b, x, y); assert.deepEqual(gmLeft(r.data), [4, 3]); if (b) assert.equal(r.conflicts.length, 0); }
+});
+test('v34: 두 기기에서 온 사람을 다르게 적으면 묻고, 고른 쪽만 차감', () => {
+  const m = gmB(), t = gmB(); L.gmGo(m, m.lessons.at(-1), ['i0', 'i1'], { now: 5 }); L.gmGo(t, t.lessons.at(-1), ['i1'], { now: 6 });
+  for (const b of [gmB(), null]) { const r = Y.merge(b, m, t); assert.equal(r.conflicts.length, 1); const c = Y.conflictCard(r, 'g:g1'); assert.deepEqual([c.mine.lessons[0].came, c.theirs.lessons[0].came], [['가', '나'], ['나']]);
+    assert.deepEqual(gmLeft(Y.applyPicks(r, { 'g:g1': 'mine' }, { now: 9 })), [3, 3]); assert.deepEqual(gmLeft(Y.applyPicks(r, { 'g:g1': 'theirs' }, { now: 9 })), [4, 3]); }
+});
+test('v34: 되돌린 그룹 보강과 지운 그룹 보강은 옛 기기와 합쳐도 되살아나지 않음', () => {
+  const t = gmB(); L.gmGo(t, t.lessons.at(-1), ['i0'], { now: 5 }); const m = clone(t); L.applyStatus(m, m.lessons.at(-1), 'plan', undefined, { now: 8 });
+  for (const [x, y] of [[m, t], [t, m]]) assert.deepEqual(gmLeft(Y.merge(null, x, y).data), [4, 4]);
+  const d = clone(t); L.deleteLesson(d, d.lessons.at(-1), { now: 8 }); for (const [x, y] of [[d, t], [t, d]]) { const r = Y.merge(null, x, y).data; assert.ok(!r.lessons.some(l => l.id === 'k')); assert.deepEqual(gmLeft(r), [4, 4]); }
+});
+test('v34: 두 기기에서 같은 그룹 보강을 각각 잡으면 하나로', () => {
+  const m = gmB(), t = gmB(); m.lessons.at(-1).id = 'ka'; t.lessons.at(-1).id = 'kb'; const b = gmB(); b.lessons.pop();
+  for (const x of [b, null]) assert.equal(Y.merge(x, m, t).data.lessons.filter(L.isGm).length, 1);
+});
+test('v34: 두 기기에서 같은 반원 보강을 다른 시간에 잡으면 둘 다 남기고 알림', () => {
+  const b = gmB(), m = gmB(), t = gmB(); b.lessons.pop(); m.lessons.at(-1).id = 'ka'; Object.assign(t.lessons.at(-1), { id: 'kb', date: '2026-12-21', who: ['i1'] });
+  for (const x of [b, null]) { const r = Y.merge(x, m, t), n = r.notes.filter(n => n.code === 'gm2'); assert.equal(r.data.lessons.filter(L.isGm).length, 2); assert.equal(n.length, 1); assert.deepEqual(n[0].names, ['나']); assert.deepEqual(n[0].at, [['2026-12-20', '19:00'], ['2026-12-21', '19:00']]); }
+  m.groups[0].people[1].abs = ['2026-12-05', '2026-12-06']; assert.equal(Y.merge(b, m, t).notes.filter(n => n.code === 'gm2').length, 0);   // 두 번 결석했으면 정상
+});
+test('v34: 진행한 그룹 보강을 한쪽은 지우고 다른 쪽은 온 사람을 고치면 남기고 알림', () => {
+  const b = gmB(); L.gmGo(b, b.lessons.at(-1), ['i0'], { now: 5 }); const m = clone(b), t = clone(b); L.deleteLesson(m, m.lessons.at(-1), { now: 7 }); L.gmGo(t, t.lessons.at(-1), ['i1'], { now: 6 });
+  for (const [x, y] of [[m, t], [t, m]]) { const r = Y.merge(b, x, y); assert.deepEqual(gmLeft(r.data), [4, 3]); assert.equal(r.notes.filter(n => n.code === 'keptDeleted' && n.gm).length, 1); }
+  assert.ok(!Y.merge(b, m, b).data.lessons.some(L.isGm));
+});

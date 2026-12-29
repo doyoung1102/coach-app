@@ -151,15 +151,26 @@ function rec(S, e) {
   S.hist.push(e);
   return e;
 }
+// 그룹 보강: 바꾸기 전 남은 횟수를 적어 두었다가(gmSnap) 달라진 반원마다 한 줄씩 기록한다(gmLog)
+const isGm = l => !!l.gid && Array.isArray(l.who);
+export { isGm };
+export const gCame = l => isGm(l) && l.status === 'ok' ? l.here || l.who : [];
+function gmSnap(S, l) {
+  const g = isGm(l) && (S.groups || []).find(x => x.id === l.gid); if (!g) return null;
+  return (g.people || []).filter(p => l.who.includes(gPid(g, p))).map(p => ({ g, p, l0: gLeft(S, g, p) }));
+}
+function gmLog(S, l, snap, now, via) {
+  for (const { g, p, l0 } of snap || []) { const l1 = gLeft(S, g, p); if (l1 !== l0) rec(S, { t: now, ev: 'gmk', gid: g.id, pid: gPid(g, p), lid: l.id, date: l.date, time: l.time, to: l1 < l0 ? 1 : 0, via, l0, l1 }); }
+}
 function logSt(S, l, from, fw, to, tw, via, now, l0) {
-  if (!l.mid) return null;                        // 개인 레슨만
+  if (!l.mid) return isGm(l) ? rec(S, { t: now, ev: 'st', lid: l.id, gid: l.gid, date: l.date, time: l.time, from, to, fw: whyOf(from, fw), tw: whyOf(to, tw), k: kindOf(from, to), via }) : null;   // 개인 레슨과 그룹 보강만
   return rec(S, { t: now, ev: 'st', lid: l.id, mid: l.mid, date: l.date, time: l.time, from, to, fw: whyOf(from, fw), tw: whyOf(to, tw), k: kindOf(from, to), via, l0, l1: leftById(S, l.mid) });
 }
 
 // 레슨 상태 바꾸기. 바뀐 게 없으면 null (같은 버튼을 두 번 눌러도 한 번만 처리)
 export function applyStatus(S, l, st, why, opts = {}) {
   const now = opts.now ?? Date.now();
-  const from = l.status, fw = l.why;
+  const from = l.status, fw = l.why, gm = gmSnap(S, l);
   const nextWhy = why ? why : (st === 'miss' || st === 'off') ? l.why : undefined;
   if (from === st && (nextWhy || '') === (l.why || '')) return null;
   const prev = { ...l }, l0 = leftById(S, l.mid);
@@ -172,16 +183,18 @@ export function applyStatus(S, l, st, why, opts = {}) {
   if (nextWhy) l.why = nextWhy; else delete l.why;
   if (HELD.includes(st) && l.ref) { const o = S.lessons.find(x => x.id === l.ref); if (o) o.mkId = l.id; }
   if (st === 'plan') delete l.at; else l.at = now;
-  logSt(S, l, from, fw, st, l.why, opts.via, now, l0);
+  if (st !== 'ok') delete l.here;
+  logSt(S, l, from, fw, st, l.why, opts.via, now, l0); gmLog(S, l, gm, now, opts.via);
   return prev;
 }
 // 토스트 "되돌리기": 레슨을 이전 모습으로 되돌리고 기록을 남긴다
 export function restoreLesson(S, l, prev, opts = {}) {
   const now = opts.now ?? Date.now();
-  const from = l.status, fw = l.why, l0 = leftById(S, l.mid);
+  const from = l.status, fw = l.why, l0 = leftById(S, l.mid), gm = gmSnap(S, l);
   for (const k of Object.keys(l)) delete l[k];
   Object.assign(l, prev);
   if (from !== l.status || (fw || '') !== (l.why || '')) logSt(S, l, from, fw, l.status, l.why, opts.via || 'undo', now, l0);
+  gmLog(S, l, gm, now, opts.via || 'undo');
 }
 
 // 레슨 옮기기. 차감된 레슨이 등록분 경계를 넘으면 남은 횟수가 말없이 바뀌므로 막는다.
@@ -201,7 +214,7 @@ export function moveLesson(S, l, date, time, opts = {}) {
   if (date === l.date && time === l.time) {
     if (!du) return { err: 'same' };
     const l0 = leftById(S, l.mid); l.dur = du;                                                                // 길이만: 옮긴 레슨으로 보지 않는다
-    if (l.mid) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, date, time, fd: date, ft: time, fu, du, st: l.status, via: opts.via, l0, l1: l0 });
+    if (l.mid || isGm(l)) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, gid: l.gid, date, time, fd: date, ft: time, fu, du, st: l.status, via: opts.via, l0, l1: l0 });
     return { from: { date, time }, fu };
   }
   const l0 = leftById(S, l.mid), from = { date: l.date, time: l.time }, home = l.moved?.date || l.date;
@@ -209,7 +222,7 @@ export function moveLesson(S, l, date, time, opts = {}) {
   Object.assign(l, { date, time, moved: from, ...(du ? { dur: du } : {}) });
   if (preCleared) delete l.pre;
   skipHome(S, l, home);
-  if (l.mid) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, date, time, fd: from.date, ft: from.time, ...(du ? { fu, du } : {}), st: l.status, preCleared: preCleared || undefined, via: opts.via, l0, l1: leftById(S, l.mid) });
+  if (l.mid || isGm(l)) rec(S, { t: now, ev: 'move', lid: l.id, mid: l.mid, gid: l.gid, date, time, fd: from.date, ft: from.time, ...(du ? { fu, du } : {}), st: l.status, preCleared: preCleared || undefined, via: opts.via, l0, l1: leftById(S, l.mid) });
   return { from, moved: true, ...(du ? { fu } : {}) };
 }
 
@@ -217,15 +230,17 @@ export function moveLesson(S, l, date, time, opts = {}) {
 export function deleteLesson(S, l, opts = {}) {
   const now = opts.now ?? Date.now();
   const i = S.lessons.indexOf(l); if (i < 0) return -1;
-  const l0 = leftById(S, l.mid);
-  S.lessons.splice(i, 1);
+  const l0 = leftById(S, l.mid), gm = gmSnap(S, l);
+  S.lessons.splice(i, 1); gmLog(S, l, gm, now, opts.via);
+  if (isGm(l)) rec(S, { t: now, ev: 'del', lid: l.id, gid: l.gid, date: l.date, time: l.time, from: l.status, fw: whyOf(l.status, l.why), to: 'del', k: HELD.includes(l.status) ? 'undo' : 'proc', via: opts.via });
   if (l.mid) rec(S, { t: now, ev: 'del', lid: l.id, mid: l.mid, date: l.date, time: l.time, from: l.status, fw: whyOf(l.status, l.why), to: 'del', k: HELD.includes(l.status) ? 'undo' : 'proc', via: opts.via, l0, l1: leftById(S, l.mid) });
   return i;
 }
 export function undeleteLesson(S, l, i, opts = {}) {
   const now = opts.now ?? Date.now();
-  const l0 = leftById(S, l.mid);
-  S.lessons.splice(Math.min(i, S.lessons.length), 0, l);
+  const l0 = leftById(S, l.mid), gm = gmSnap(S, l);
+  S.lessons.splice(Math.min(i, S.lessons.length), 0, l); gmLog(S, l, gm, now, 'undo');
+  if (isGm(l)) rec(S, { t: now, ev: 'undel', lid: l.id, gid: l.gid, date: l.date, time: l.time, from: 'del', to: l.status, k: 'proc', via: 'undo' });
   if (l.mid) rec(S, { t: now, ev: 'undel', lid: l.id, mid: l.mid, date: l.date, time: l.time, from: 'del', to: l.status, k: 'proc', via: 'undo', l0, l1: leftById(S, l.mid) });
 }
 
@@ -447,14 +462,35 @@ export const gTotal = (S, g, p) => (+(p.total ?? 4) || 0) + gPays(S, g, p).reduc
 // 반에서 빠져 있던 기간 p.outs: [[뺀 날, 다시 온 날(없으면 아직)]]. 뺀 날부터 다시 온 날 전까지의 수업은 세지 않는다
 const gAway = (p, d) => (p.outs || []).some(([a, b]) => d >= a && (b ? d < b : !!p.out));   // 끝나지 않은 기간은 지금 빠져 있을 때만
 // 그날 수업을 이미 진행했으면 뺀 날·다시 온 날은 다음 날부터로 본다
-const gFrom = (S, g, today) => { if (!S.lessons.some(l => l.gid === g.id && l.date === today && l.status === 'ok')) return today; const [y, m, d] = today.split('-').map(Number); return ymd(new Date(y, m - 1, d + 1)); };
+const gFrom = (S, g, today) => { if (!S.lessons.some(l => l.gid === g.id && !isGm(l) && l.date === today && l.status === 'ok')) return today; const [y, m, d] = today.split('-').map(Number); return ymd(new Date(y, m - 1, d + 1)); };
 export function gOut(S, g, p, today) { p.out = true; p.outs = [...(p.outs || []).filter(x => x[1]), [gFrom(S, g, today)]]; }
 export function gIn(S, g, p, today) {
   delete p.out;
   const to = gFrom(S, g, today), o = (p.outs || []).map(x => x[1] ? x : [x[0], to]).filter(([a, b]) => a < b);
   if (o.length) p.outs = o; else delete p.outs;
 }
-export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && l.date >= p.since && !(p.abs || []).includes(l.date) && !gAway(p, l.date)).length + (p.mk || []).length;
+export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && !isGm(l) && l.date >= p.since && !(p.abs || []).includes(l.date) && !gAway(p, l.date)).length + (p.mk || []).length + gmDone(S, g, p);
+// ---------- 그룹 보강 (docs/spec/stage4b.md) ----------
+// 레슨 하나 { gid, who: [부른 반원], here: [온 반원] }. 진행(ok)한 것만, 온 사람만 1회 쓴 것으로 센다. p.mk는 v33까지 "보강함"으로 적은 날짜(그대로 센다)
+const gmDone = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && gCame(l).includes(k)).length; };
+// 아직 보강을 하지 않은 결석 수 (반 전체가 쉰 날은 빼기)
+export function gPend(S, g, p) {
+  const off = new Set(S.lessons.filter(l => l.gid === g.id && !isGm(l) && l.status !== 'ok' && l.status !== 'plan').map(l => l.date));
+  return Math.max(0, (p.abs || []).filter(d => !off.has(d)).length - (p.mk || []).length - gmDone(S, g, p));
+}
+export const gBooked = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && isGm(l) && l.status === 'plan' && l.who.includes(k)); };
+export const gWait = (S, g, p) => Math.max(0, gPend(S, g, p) - gBooked(S, g, p).length);   // 보강을 더 잡아야 하는 수
+export const gmNames = (S, l, ids) => { const g = (S.groups || []).find(x => x.id === l.gid); return (g?.people || []).filter(p => ids.includes(gPid(g, p))).map(p => p.name); };
+// 보강 진행: 온 사람만 차감. 이미 진행한 보강은 온 사람만 고친다. 바뀐 게 없으면 null, 아니면 되돌릴 때 쓸 이전 모습
+export function gmGo(S, l, here, opts = {}) {
+  const now = opts.now ?? Date.now(), ids = l.who.filter(x => here.includes(x)), was = gCame(l);
+  if (!ids.length || (l.status === 'ok' && ids.length === was.length && ids.every(x => was.includes(x)))) return null;
+  const prev = { ...l }, gm = gmSnap(S, l), from = l.status, fw = l.why;
+  l.here = ids; l.status = 'ok'; l.at = now; delete l.why;
+  if (from !== 'ok') logSt(S, l, from, fw, 'ok', undefined, opts.via, now);
+  gmLog(S, l, gm, now, opts.via);
+  return prev;
+}
 export const gLeft = (S, g, p) => gTotal(S, g, p) - gUsed(S, g, p);   // 음수면 넘겨 쓴 것
 // 반원 결제(첫 등록·재등록). c: 산 횟수. 2초 안에 다시 누르면 null
 export function gPay(S, g, p, { plan, how, amt, c, today, now = Date.now(), back }) {
@@ -499,6 +535,7 @@ export function histLine(e) {
   else if (ev === 'prepayUndo') { change = '선결제 기록 취소 (결제 기록 삭제)'; kind = '되돌림'; }
   else if (ev === 'gpay') change = `${e.back ? '결제 다시 넣음' : '결제'} · ${e.c}회${e.how ? ' · ' + e.how : ''}`;
   else if (ev === 'gpayDel') { change = `결제 지움 · ${e.c}회`; kind = '되돌림'; }
+  else if (ev === 'gmk') { change = `${e.nm ? e.nm + ' · ' : ''}${at(e.date, e.time)} 보강 ${e.to ? '참석 · 1회 차감' : '차감 되돌림'}`; if (!e.to) kind = '되돌림'; }
   else if (ev === 'gbase') change = '남은 횟수 직접 고침';
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;
   else if (ev === 'mdel') change = '회원 삭제';

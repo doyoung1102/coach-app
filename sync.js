@@ -3,7 +3,7 @@
 // 원칙: 기록(hist)은 절대 잃지 않는다. 돈과 직결된 내용(같은 회원의 등록·결제·레슨 처리)이 양쪽에서 다르게 바뀌면
 //       마음대로 고르지 않고 충돌로 돌려준다. 이름·전화번호를 console에 찍지 않는다.
 
-import { leftRaw, startRenew, applyStatus, autoStartFor, gPid, gLeft, isEnd, HELD } from './logic.js';
+import { leftRaw, startRenew, applyStatus, autoStartFor, gPid, gLeft, isEnd, HELD, isGm, gCame, gmNames, gPend, gBooked } from './logic.js';
 import { mergeCt, mergeAgain } from './again.js';
 
 // 데이터에 붙는 동기화 칸 (내용 비교에서 뺀다)
@@ -95,7 +95,8 @@ export function deletedByHist(hist) {
 const byId = (arr, k = 'id') => new Map(arr.filter(x => x && x[k] != null).map(x => [x[k], x]));
 const idsOf = (...maps) => { const s = []; const seen = new Set(); for (const m of maps) if (m) for (const k of m.keys()) if (!seen.has(k)) { seen.add(k); s.push(k); } return s; };
 const ownerKey = l => l.mid ? 'm:' + l.mid : l.gid ? 'g:' + l.gid : null;
-const proc = l => stable([l.status ?? null, l.why ?? null]);
+const procS = l => stable([l.status ?? null, l.why ?? null]);
+const proc = l => l.here ? stable([procS(l), [...l.here].sort()]) : procS(l);   // here: 그룹 보강에 온 사람 (차감되는 사람)
 const isPlan = l => !l.status || l.status === 'plan';
 
 // ---------- 합치기 ----------
@@ -172,7 +173,7 @@ export function merge(base, mine, theirs, opts = {}) {
   }
   if (remap.size) notes.push({ code: 'dedup', n: remap.size });
   // 두 기기에서 같은 휴강의 보강을 각각 같은 날·같은 시간에 잡았으면 하나로 (다른 시간이면 아래 "보강 두 벌"에서 정리)
-  { const mk = (S, o) => S.lessons.filter(l => l.kind === 'makeup' && l.ref && !bL.has(l.id) && !o.has(l.id) && !(dead && dead.lessons.has(l.id))), k = l => [l.ref, l.date, l.time].join('|');
+  { const mk = (S, o) => S.lessons.filter(l => ((l.kind === 'makeup' && l.ref) || isGm(l)) && !bL.has(l.id) && !o.has(l.id) && !(dead && dead.lessons.has(l.id))), k = l => [isGm(l) ? 'g' + l.gid + [...l.who].sort() : l.ref, l.date, l.time].join('|');
     const mi = new Set(M.lessons.map(l => l.id)), ti = new Set(T.lessons.map(l => l.id)), tm = new Map(mk(T, mi).map(l => [k(l), l])), re = new Map();
     for (const l of mk(M, ti)) { const t = tm.get(k(l)); if (t) { tm.delete(k(l)); const id = String(l.id) < String(t.id) ? l.id : t.id; re.set(l.id, id); re.set(t.id, id); } }
     if (re.size) for (const S of [M, T]) for (const l of S.lessons) for (const f of ['id', 'ref', 'mkId']) if (re.has(l[f])) l[f] = re.get(l[f]); }
@@ -225,16 +226,16 @@ export function merge(base, mine, theirs, opts = {}) {
         const ls = lastSt.get(id), to = ls && stable([ls.to ?? null, ls.tw ?? null]);
         if (proc(m) === proc(t)) side = 'both';
         // 기준본 없음: 기록의 마지막 상태 변경이 한쪽 상태에서 다른 쪽 상태로 간 것이면 그 변경이 나중 (오래된 "진행"이 "되돌림"을 이기지 않게)
-        else if (ls && to === proc(t) && (m.status ?? null) === (ls.from ?? null)) side = 'theirs';
-        else if (ls && to === proc(m) && (t.status ?? null) === (ls.from ?? null)) side = 'mine';
+        else if (ls && to === procS(t) && proc(m) !== proc(t) && m.status !== t.status && (m.status ?? null) === (ls.from ?? null)) side = 'theirs';
+        else if (ls && to === procS(m) && m.status !== t.status && (t.status ?? null) === (ls.from ?? null)) side = 'mine';
         else if (isPlan(m)) side = 'theirs';
         else if (isPlan(t)) side = 'mine';
         else { side = 'theirs'; addConf(ownerKey(t), 'edit', id); }
         if (side === 'mine' || side === 'theirs') won.set(id, side);
       }
-      const out = fieldsOf(b, m, t, ['status', 'why', 'at']);
+      const out = fieldsOf(b, m, t, ['status', 'why', 'at', 'here']);
       const src = side === 'mine' ? m : side === 'theirs' ? t : side === 'both' ? t : (b || t);
-      for (const k of ['status', 'why']) if (src[k] !== undefined) out[k] = src[k];
+      for (const k of ['status', 'why', 'here']) if (src[k] !== undefined) out[k] = src[k];
       const at = side === 'both' ? [m.at, t.at].filter(x => x != null).sort((x, y) => x - y)[0] : side === 'none' ? field(b?.at, m.at, t.at) : src.at;
       if (at != null) out.at = at;
       lessons.push(out);
@@ -244,7 +245,7 @@ export function merge(base, mine, theirs, opts = {}) {
     if (b) {                                          // 다른 쪽이 지움
       if (eq(x, b)) continue;
       if (isPlan(x) && x.moved && !b.moved && cutIds.has(id)) { lessons.push(clone(x)); continue; }   // 따로 옮긴 레슨은 시작일을 바꿔도 그대로
-      if (x.status !== b.status && !isPlan(x)) { lessons.push(clone(x)); notes.push({ code: 'keptDeleted', side, lid: x.id, mid: x.mid, gid: x.gid, date: x.date, time: x.time, status: x.status }); }
+      if ((x.status !== b.status || (isGm(x) && proc(x) !== proc(b))) && !isPlan(x)) { lessons.push(clone(x)); notes.push({ code: 'keptDeleted', gm: isGm(x) || undefined, side, lid: x.id, mid: x.mid, gid: x.gid, date: x.date, time: x.time, status: x.status }); }
       continue;
     }
     if (dead && dead.lessons.has(id)) {               // 2자 비교: 기록상 지운 레슨
@@ -500,7 +501,7 @@ export function merge(base, mine, theirs, opts = {}) {
   const conflicts = [...conf.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   const res = { data, conflicts, notes, mine: M, theirs: T };
   for (const c of conflicts) applyBundle(res.data, c, T, M);   // 고르기 전에는 다른 기기 쪽으로 채워 둔다
-  cutEnded(res.data); dayOnce(res.data, M, T, notes);
+  cutEnded(res.data); dayOnce(res.data, M, T, notes); gmTwice(res.data, M, T, bL, notes);
   return res;
 }
 
@@ -633,6 +634,15 @@ function dayOnce(data, M, T, notes) {
     return false;
   });
 }
+// 그룹 보강: 두 기기에서 같은 반원의 보강을 따로 잡아 기다리는 수보다 많아짐 → 둘 다 남기고 알린다
+function gmTwice(data, M, T, bL, notes) {
+  const mi = new Set(M.lessons.map(l => l.id)), ti = new Set(T.lessons.map(l => l.id)), neu = data.lessons.filter(l => isGm(l) && isPlan(l) && !bL.has(l.id));
+  for (const g of data.groups || []) {
+    const a = neu.filter(l => l.gid === g.id && !ti.has(l.id)), b = neu.filter(l => l.gid === g.id && !mi.has(l.id)); if (!a.length || !b.length) continue;
+    const ps = (g.people || []).filter(p => { const k = gPid(g, p), h = x => x.some(l => l.who.includes(k)); return !p.out && h(a) && h(b) && gBooked(data, g, p).length > gPend(data, g, p); }); if (!ps.length) continue;
+    const ks = ps.map(p => gPid(g, p)); notes.push({ code: 'gm2', gid: g.id, names: ps.map(p => p.name), at: [...a, ...b].filter(l => l.who.some(k => ks.includes(k))).map(l => [l.date, l.time]).sort() });
+  }
+}
 function cutEnded(data) {
   const end = new Map((data.groups || []).filter(g => g.end).map(g => [g.id, g.end])); if (!end.size) return;
   data.slots = data.slots.filter(s => !end.has(s.gid));
@@ -690,7 +700,7 @@ function applyBundle(data, c, X, O) {
     for (const k of ['pre', 'num']) { if (x && x[k] !== undefined) l[k] = x[k]; else delete l[k]; }
   }
 }
-function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
+function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
 
 const sideName = (X, side) => X.devName || (side === 'mine' ? '이 기기' : '다른 기기');
 const payBrief = p => ({ id: p.id, date: p.date, how: p.how, amt: p.amt, plan: p.plan, next: p.next || undefined });
@@ -762,7 +772,7 @@ export function conflictCard(result, key) {
     if (c.kind === 'g') {
       const g = X.groups.find(x => x.id === c.id);
       return { ...base, deleted: !g, slots: slotsOf(X, 'gid'), people: g ? (g.people || []).filter(p => !p.out).length : 0,
-        left: g ? (g.people || []).filter(p => !p.out).filter(p => { const og = O.groups.find(x => x.id === c.id), o = (og?.people || []).find(q => gPid(og, q) === gPid(g, p)); return o && (o.base || 0) !== (p.base || 0); }).map(p => ({ name: p.name, n: gLeft(X, g, p) })) : [], lessons: c.lids.map(id => X.lessons.find(l => l.id === id)).filter(Boolean).map(l => ({ date: l.date, time: l.time, status: l.status })) };
+        left: g ? (g.people || []).filter(p => !p.out).filter(p => { const og = O.groups.find(x => x.id === c.id), o = (og?.people || []).find(q => gPid(og, q) === gPid(g, p)); return o && (o.base || 0) !== (p.base || 0); }).map(p => ({ name: p.name, n: gLeft(X, g, p) })) : [], lessons: c.lids.map(id => X.lessons.find(l => l.id === id)).filter(Boolean).map(l => ({ date: l.date, time: l.time, status: l.status, came: gCame(l).length ? gmNames(X, l, gCame(l)) : undefined })) };
     }
     const m = X.members.find(x => x.id === c.id);
     if (!m) return { ...base, deleted: true, lessons: [] };

@@ -470,3 +470,26 @@ test('길이만 바꾸기: 옮긴 레슨이 되지 않고 횟수 그대로, 기�
   assert.equal(r.fu, 30); assert.equal(l.dur, 40); assert.equal(l.moved, undefined); assert.equal(S.slots[0].skip, undefined); assert.equal(L.leftRaw(S, S.members[0]), left); assert.equal(L.histLine(S.hist.at(-1)).change, '길이 30분 → 40분');
   L.moveLesson(S, l, '2026-12-21', '19:10', { dur: 50, now: NOW }); assert.equal(l.time + l.dur, '19:1050'); assert.ok(l.moved); assert.ok(L.histLine(S.hist.at(-1)).change.includes('40분 → 50분'));
 });
+
+// ---------- v34 그룹 보강 (docs/spec/stage4b.md) ----------
+const gmState = () => {
+  const g = { id: 'g1', name: '반', people: ['가', '나', '다'].map((n, i) => ({ name: n, total: 4, base: 0, since: '2026-12-01', abs: i < 2 ? ['2026-12-05'] : [], mk: [] })) };
+  return { members: [], payments: [], slots: [], groups: [g], hist: [], lessons: [{ id: 'r1', gid: 'g1', date: '2026-12-05', time: '20:00', dur: 50, status: 'ok' }, { id: 'k', gid: 'g1', date: '2026-12-12', time: '19:00', dur: 50, status: 'plan', who: ['i0', 'i1'] }] };
+};
+test('v34: 그룹 보강은 진행한 뒤 온 사람만 차감, 안 온 사람은 대기에 남음', () => {
+  const S = gmState(), g = S.groups[0], [a, b, c] = g.people, k = S.lessons[1], left = () => g.people.map(p => L.gLeft(S, g, p));
+  assert.deepEqual(left(), [4, 4, 3]); assert.equal(L.gPend(S, g, a), 1); assert.equal(L.gWait(S, g, a), 0);
+  assert.equal(L.gmGo(S, k, []), null); const prev = L.gmGo(S, k, ['i0', 'i2'], { now: NOW }); assert.deepEqual(left(), [3, 4, 3]); assert.deepEqual(k.here, ['i0']);
+  assert.equal(L.gPend(S, g, a), 0); assert.equal(L.gWait(S, g, b), 1);
+  assert.deepEqual(S.hist.filter(e => e.ev === 'gmk').map(e => [e.pid, e.to, e.l0, e.l1]), [['i0', 1, 4, 3]]); assert.equal(L.histLine(S.hist.at(-1)).left, '남은 4 → 3');
+  assert.equal(L.gmGo(S, k, ['i0']), null);
+  L.gmGo(S, k, ['i1'], { now: NOW }); assert.deepEqual(left(), [4, 3, 3]); assert.deepEqual(S.hist.slice(-2).map(e => [e.pid, e.to]), [['i0', 0], ['i1', 1]]);
+  L.applyStatus(S, k, 'plan', undefined, { now: NOW }); assert.deepEqual(left(), [4, 4, 3]); assert.equal(k.here, undefined);
+  L.gmGo(S, k, ['i0', 'i1'], { now: NOW }); const n = S.hist.length, i = L.deleteLesson(S, k, { now: NOW }); assert.deepEqual(left(), [4, 4, 3]); assert.equal(S.hist.slice(n).filter(e => e.ev === 'gmk' && !e.to).length, 2);
+  L.undeleteLesson(S, k, i, { now: NOW }); assert.deepEqual(left(), [3, 3, 3]); L.restoreLesson(S, k, prev, { now: NOW }); assert.deepEqual(left(), [4, 4, 3]); assert.equal(k.status, 'plan');
+});
+test('v34: 옛 "보강함" 기록은 그대로 세고, 보강 휴강은 정규 결석을 없애지 않음', () => {
+  const S = gmState(), g = S.groups[0], [a, b] = g.people; a.mk = ['2026-12-10']; assert.equal(L.gLeft(S, g, a), 3); assert.equal(L.gPend(S, g, a), 0);
+  S.lessons[1].date = '2026-12-05'; L.applyStatus(S, S.lessons[1], 'off', '우천', { now: NOW }); assert.equal(L.gPend(S, g, b), 1); assert.equal(L.gWait(S, g, b), 1); assert.equal(L.gLeft(S, g, b), 4);
+  L.gOut(S, g, b, '2026-12-05'); assert.deepEqual(b.outs, [['2026-12-06']]);
+});
