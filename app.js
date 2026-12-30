@@ -328,6 +328,40 @@ function openRn(ids) {
   rnAt = Date.now();
 }
 let rnAt = 0;
+// ---------- 레슨일지 (docs/spec/stage5.md) ----------
+// 개인 레슨 하나를 "진행"으로 바꾼 뒤에만 뜬다. 출석은 이미 저장돼 있어 그냥 닫아도 된다. 저장하면 레슨 노트(m.notes)에 그 레슨 날짜로 들어간다
+const JR_TAGS = ['포핸드', '백핸드', '서브', '발리', '스매시', '풋워크'], jrSeen = new Set();
+let jrNext = '', jrAt = 0;                          // jrNext: 재등록을 묻는 창을 닫은 뒤에 띄울 레슨
+const jrFresh = () => Date.now() - jrAt < 500 && !!document.querySelector('#sheet.open [data-act=jrSave]');   // 창이 막 떴을 때의 누름은 진행을 두 번 누른 것으로 보고 무시한다
+// 노트는 날짜순으로 둔다(회원 화면은 넣은 순서로 보여 준다). 어제 레슨의 일지를 오늘 쓰면 오늘 노트 앞에 들어간다
+function noteAdd(m, n) { const a = [...(m.notes || [])]; let i = a.length; while (i > 0 && String(a[i - 1].d || '') > n.d) i--; a.splice(i, 0, n); m.notes = a; }
+function jrAsk(l) { if (S.jrOff || !l.mid || jrSeen.has(l.id)) return; jrSeen.add(l.id); if (rnPop.length) jrNext = l.id; else openJr(l.id); }
+function openJr(id) {
+  const l = S.lessons.find(x => x.id === id), m = l && l.status === 'ok' && mem(l.mid); if (!m) return;
+  const k = mvLinkOf(m.id), see = !user ? '' : !k ? '회원 화면 링크를 보낸 회원님께는 저장한 일지도 보여요.' : l.date >= k.notesFrom ? '저장하면 회원님 화면에도 보여요.' : '';
+  openSheet('레슨일지', `<p data-sh="lite" class="meta hi" style="margin:0"><b>${esc(m.name)}</b> · ${dayK(l.date)} ${esc(l.time)}<br>진행은 저장했어요. 안 쓰고 닫으셔도 돼요.</p>
+  <div class="chips jr" style="margin-top:14px">${JR_TAGS.map(t => `<button data-jtag="${t}" aria-pressed="false">${t}</button>`).join('')}</div>
+  <label for="jrT">한 줄 메모 <small>선택</small></label><input id="jrT" maxlength="200" placeholder="예: 토스를 조금 더 높게">
+  <button class="btn pri w" style="margin-top:14px" data-act="jrSave" data-id="${esc(l.id)}">저장</button>
+  <div class="row" style="margin-top:8px;flex-wrap:nowrap"><button class="btn grow" data-act="jrMore" data-id="${esc(l.id)}">자세히 쓰기</button><button class="btn grow" data-close>안 쓰기</button></div>${see ? `<p class="meta">${see}</p>` : ''}`);
+  $('shBody').dataset.lesson = ''; jrAt = Date.now();
+}
+const jrTxt = () => [[...document.querySelectorAll('#shBody [data-jtag][aria-pressed=true]')].map(b => b.dataset.jtag).join(', '), $('jrT').value.trim()].filter(Boolean).join(' · ');
+function jrSave(id) {
+  const l = S.lessons.find(x => x.id === id), m = l && mem(l.mid), t = jrTxt(); if (!m) { closeSheet(); return toast('레슨이 그사이 없어져서 저장하지 못했어요'); }
+  if (!t) return toast('배운 것을 고르거나 메모를 적어 주세요');
+  const n = { d: l.date, t, v: '' }; noteAdd(m, n); save(); closeSheet(); render();
+  toast(`${m.name} 레슨일지를 저장했어요`, () => noteCut(m.id, n), null, `${m.name} 레슨일지`);
+}
+function noteCut(mid, n) { const m = mem(mid), i = m?.notes ? m.notes.findIndex(x => x === n || noteKey(x) === noteKey(n)) : -1; if (i < 0) return false; m.notes = m.notes.filter((_, j) => j !== i); save(); render(); noteFill(true); }
+async function noteDel(mid, i, k) {
+  const pick = () => { const a = mem(mid)?.notes || []; return a[i] && noteKey(a[i]) === k ? a[i] : a.find(x => noteKey(x) === k); }, n0 = pick(), gone = () => { noteFill(true); return toast('그사이 노트가 바뀌었어요. 목록을 확인하고 다시 눌러 주세요'); };
+  if (!n0) return gone();
+  const cm = cmts.some(c => c.mid === mid && c.k === MV.noteRef(n0));
+  if (await ask([`${md(n0.d)} 노트를 지울까요? 회원님 화면에서도 사라져요.`, cm ? '이 노트에 남긴 댓글도 더는 볼 수 없어요.' : ''].filter(Boolean), { okLabel: '노트 지우기', title: '노트 지우기' }) !== 'ok') return;
+  const n = pick(); if (!n) return gone();
+  noteCut(mid, n); toast('노트를 지웠어요', () => { const m = mem(mid); if (!m) return false; const a = [...(m.notes || [])]; a.splice(Math.min(i, a.length), 0, n); m.notes = a; save(); render(); noteFill(true); }, null, '노트 지우기');
+}
 const rnAsk = m => { const x = rnS(m); return !!x && (x.k === 'stop' || (x.k === 'hold' && !x.a) || (x.k !== 'soon' && renNew(m))); };   // 마지막 회차 뒤에 물어볼 회원
 // 재등록 대기 중인 회원의 고정 시간에 다른 레슨을 넣으려 할 때: 막지 않고 알리고 묻는다
 function waitClash(d, t, dur, mid) {
@@ -561,7 +595,7 @@ function moreHtml() {
   const mi = (k, t, x) => `<button class="mi" data-x="more" data-v="${k}"><span>${t}<small>${x}</small></span>${IC.r}</button>`;
   return `<div class="hd"><div class="tt"><h1>더보기</h1></div></div><div class="mg"><div><button class="card" data-x="more" data-v="pay"><div class="kv"><b style="font-size:18px">${s.d.getMonth() + 1}월 정산</b><b>자세히</b></div>
   <div style="color:var(--sub);margin-top:6px">예상 내 수입</div><div class="money">${won(s.est)}</div><div class="kv"><span>결제 ${s.pays.length}건</span><b>${won(s.tot)}</b></div><div class="kv"><span>정산 방식</span><b>${s.how}</b></div></button>${acctCard()}</div>
-  <div class="list">${mi('prod', '가격 정보', p0 ? `${esc(p0.n)} ${won(p0.f)}${S.products.length > 1 ? ' 외' : ''}` : '상품, 할인')}${mi('venue', '업장 정보', esc(S.venue?.name || '이름을 넣어 주세요'))}${mi('data', '데이터 · 백업', '백업 파일, 회원 명단 불러오기')}${mi('comm', '커뮤니티', '준비 중')}${window.APP_CONFIG?.SUPABASE_URL ? mi('acct', '계정 관리', blocked ? '확인이 필요해요' : user ? '폰과 PC가 같은 내용을 봐요' : curUid ? '인터넷 연결을 기다리는 중' : '로그인') : ''}</div></div>`;
+  <div class="list">${mi('prod', '가격 정보', p0 ? `${esc(p0.n)} ${won(p0.f)}${S.products.length > 1 ? ' 외' : ''}` : '상품, 할인')}${mi('venue', '업장 정보', esc(S.venue?.name || '이름을 넣어 주세요'))}<button class="mi" data-act="jrSet" aria-pressed="${!S.jrOff}"><span>레슨일지 창<small>진행을 누른 뒤 배운 것 적기</small></span><span class="b ${S.jrOff ? 'plan' : 'ok'}">${S.jrOff ? '꺼짐' : '켜짐'}</span></button>${mi('data', '데이터 · 백업', '백업 파일, 회원 명단 불러오기')}${mi('comm', '커뮤니티', '준비 중')}${window.APP_CONFIG?.SUPABASE_URL ? mi('acct', '계정 관리', blocked ? '확인이 필요해요' : user ? '폰과 PC가 같은 내용을 봐요' : curUid ? '인터넷 연결을 기다리는 중' : '로그인') : ''}</div></div>`;
 }
 // 평소에는 숨기고, 코치님이 하실 일이 있을 때만(확인 필요·새 비밀번호·로그인 전) 정산 아래에 보여 준다. 로그아웃은 계정 관리 안에 있다
 function acctCard() {
@@ -608,7 +642,7 @@ function dataHtml() {
 // back: 앞 창으로 돌아가는 버튼 { act, id }
 let fromTodo = false;                              // "챙길 일" 목록에서 연 창이면 뒤로 버튼으로 목록에 돌아간다
 function openSheet(title, html, back) { if (!back && fromTodo) back = { act: 'todoOpen' }; const bk = $('shBack'); if (bk) { bk.hidden = !back; bk.dataset.act = back?.act || ''; bk.dataset.id = back?.id || ''; } const same = $('sheet').classList.contains('open') && $('shTitle').textContent === title; $('shTitle').textContent = title; $('shBody').innerHTML = html; const q = $('shBody').querySelector('[data-sh]')?.dataset.sh || ''; $('sheet').classList.toggle('lite', q.includes('lite')); $('sheet').classList.toggle('snug', q.includes('snug') && !document.body.classList.contains('toasting')); $('sheet').classList.add('open'); if (!same) $('sheet').firstElementChild.scrollTop = 0; placeToast(); bindInputs(); }
-function closeSheet() { fromTodo = false; rnPop = []; $('sheet').classList.remove('open'); placeToast(); sheetClosed(); }
+function closeSheet() { const j = jrNext; jrNext = ''; fromTodo = false; rnPop = []; $('sheet').classList.remove('open'); placeToast(); sheetClosed(); if (j && !$('sheet').classList.contains('open')) openJr(j); }
 
 // 기록 목록 (최신순). 한 줄: 시각 / 무엇이 바뀌었나 · 처리 경로 · 남은 a → b / 처리·되돌림
 function histBlock(es, title = '기록') {
@@ -917,9 +951,9 @@ function showText(title, txt) {
 
 // ---------- 이벤트 ----------
 document.addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) { if (e.target === $('sheet')) closeSheet(); return; }
+  const b = e.target.closest('button'); if (!b) { if (e.target === $('sheet')) return jrFresh() ? undefined : closeSheet(); return; }
   const d = b.dataset;
-  if ('close' in d) return closeSheet();
+  if ('close' in d) return jrFresh() ? undefined : closeSheet();
   if (b.closest('#todoList')) fromTodo = true;
   if (d.tab) { tab = d.tab; filter = null; q = ''; moreView = null; closeSheet(); window.scrollTo(0, 0); render(); return scrollGridToday(); }
   if (d.filter !== undefined) { filter = d.filter || null; q = ''; if (tab !== 'members') { tab = 'members'; window.scrollTo(0, 0); } return render(); }
@@ -955,14 +989,16 @@ document.addEventListener('click', async e => {
     const leftPart = m && HELD.includes(l.status) ? ' · ' + (L.inCur(m, l) ? leftHtml(m, true) : `<b>${preWord(m, l)} · 지금 남은 횟수에서 안 빠짐</b>`) : '';
     const last = m && HELD.includes(l.status) && L.inCur(m, l), wt = last && !rnAsk(m) && waitOf(m);
     if (last && rnAsk(m)) openRn([m.id]);         // 마지막 회차: 계속할지 묻는다
+    if (st0 === 'ok' && !fixing && prev.status !== 'ok') jrAsk(l);
     const html = `${esc(labelOf(l))} ${esc(st)}${wt ? ` · ${md(wt.until)}까지 재등록 대기` : ''}${res.renew ? ' · <b>새 등록분 시작(선결제)</b>' : ''}${n ? ' · ' + n + '회차' : ''}${leftPart}${HELD.includes(l.status) && lessonShare(l) ? ` · 💰 +${won(lessonShare(l))}` : ''}`;
-    return toast('', () => { L.undoProcess(S, l, res); save(); render(); if (rnPop.includes(l.mid)) closeSheet(); }, html, `${labelOf(l)} ${md(l.date)} ${st} 취소 · 다시 ${BADGE[prev.status]?.[0] || prev.status}${res.renew ? ' · 새 등록분 시작도 취소' : ''}`);
+    return toast('', () => { L.undoProcess(S, l, res); jrNext = ''; jrSeen.delete(l.id); save(); render(); if (rnPop.includes(l.mid) || document.querySelector(`#sheet.open [data-act=jrSave][data-id="${CSS.escape(l.id)}"]`)) closeSheet(); }, html, `${labelOf(l)} ${md(l.date)} ${st} 취소 · 다시 ${BADGE[prev.status]?.[0] || prev.status}${res.renew ? ' · 새 등록분 시작도 취소' : ''}`);
   }
   if (d.gabs !== undefined) {
     const l = S.lessons.find(x => x.id === $('shBody').dataset.lesson), g = grp(l.gid), p = gPeople(g)[+d.gabs];
     p.abs = p.abs || []; p.abs = p.abs.includes(l.date) ? p.abs.filter(x => x !== l.date) : [...p.abs, l.date];
     b.classList.toggle('on'); return save();
   }
+  if (d.jtag) { if (Date.now() - jrAt < 500) return; b.setAttribute('aria-pressed', b.classList.toggle('on')); return; }   // 진행을 빠르게 두 번 눌러 잘못 골라지지 않게
   if (d.gwho !== undefined) { b.setAttribute('aria-pressed', b.classList.toggle('on')); return; }
   if (d.gcame !== undefined) { const o = b.getAttribute('aria-pressed') !== 'true', x = b.querySelector('.r .b'), l = S.lessons.find(x => x.id === $('shBody').dataset.lesson); b.setAttribute('aria-pressed', o); x.className = 'b ' + (o ? 'ok' : 'plan'); x.textContent = o ? '왔어요' : '안 왔어요'; return gmTxt(l?.status === 'ok'); }
   if (d.rdisc !== undefined || d.pick) { b.classList.toggle('on'); return; }
@@ -1166,7 +1202,11 @@ document.addEventListener('click', async e => {
     case 'cmtDel': return cmtDel(d.id);
     case 'notePin': return notePin(d.id, +d.i, d.k);
     case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
-    case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (clipBusy) return; const hasClip = clip?.mid === m.id; if (!t && !v && !hasClip) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); if (hasClip) return clipSave(m.id, t, v); m.notes = [...(m.notes || []), { d: TODAY, t, v }]; save(); openMember(m.id); return toast('노트를 저장했어요'); }
+    case 'jrSave': return Date.now() - jrAt < 500 ? undefined : jrSave(d.id);
+    case 'jrMore': { const t = jrTxt(), m = lid && mem(lid.mid); if (!m || Date.now() - jrAt < 500) return; openMember(m.id, 'note'); const x = $('nTxt'); x.value = t; x.dataset.d = lid.date; if (lid.date !== TODAY) document.querySelector('label[for=nTxt]').textContent = `${dayK(lid.date)} 노트`; return x.focus(); }
+    case 'jrSet': S.jrOff = !S.jrOff; if (!S.jrOff) delete S.jrOff; save(); render(); return toast(S.jrOff ? '레슨일지 창을 껐어요' : '레슨일지 창을 켰어요');
+    case 'noteDel': return noteDel(d.id, +d.i, d.k);
+    case 'addNote': { const m = mem(d.id), t = $('nTxt').value.trim(), v = $('nVid').value.trim(); if (clipBusy) return; const hasClip = clip?.mid === m.id; if (!t && !v && !hasClip) return; if (v && !/^https:\/\//.test(v)) return toast('영상 링크는 https:// 로 시작해야 해요'); const day = $('nTxt').dataset.d || TODAY; if (hasClip) return clipSave(m.id, t, v, day); noteAdd(m, { d: day, t, v }); save(); openMember(m.id); return toast('노트를 저장했어요'); }
     case 'reqOpen': openSheet('레슨 변경 신청', `<div id="rqList">${reqListHtml()}</div>`); return reqLoad(true);
     case 'reqOk': return reqDo(d.id, true, d.i);
     case 'reqNo': return reqDo(d.id, false, null, $('rt-' + d.id)?.value || '');
@@ -1324,7 +1364,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v34';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v35';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -2573,21 +2613,21 @@ function clipPlay() {
   v.currentTime = a; v.play().catch(() => { });
 }
 const CLIP_ERR = { BROWSER: '이 브라우저에서는 영상을 줄일 수 없어요', READ: '영상을 읽지 못했어요. 다른 영상으로 해 주세요', HIDDEN: '화면이 꺼지거나 다른 앱으로 넘어가 멈췄어요. 화면을 켜 둔 채 다시 저장해 주세요', BIG: '영상이 너무 커요. 더 짧은 영상으로 해 주세요', PLAY: '이 화면에서는 영상을 처리할 수 없어요. 크롬이나 삼성 인터넷에서 매치업을 열어 다시 해 주세요', NO_SQL: '영상 저장소가 아직 준비 전이에요. supabase-clip.sql을 한 번 실행해 주세요', NET: '영상을 올리지 못했어요. 인터넷 연결을 확인하고 다시 저장해 주세요' };
-async function clipSave(mid, t, v) {
+async function clipSave(mid, t, v, day = TODAY) {
   if (clipBusy || !clip) return;
-  const ep = EP.take(), who = user?.id, day = TODAY, c0 = clip, btn = $('nSave'); clipBusy = true; if (btn) btn.disabled = true; clipFill();
+  const ep = EP.take(), who = user?.id, up = TODAY, c0 = clip, btn = $('nSave'); clipBusy = true; if (btn) btn.disabled = true; clipFill();
   const say = x => { const el = $('clipMsg'); if (el) el.textContent = x; };
   let c = null, code = '';
   try {
     const blob = await CLIP.render(c0.file, c0.start, p => say(`영상을 줄이는 중이에요 ${Math.round(p * 100)}% · 화면을 켜 두세요`));
     if (!EP.ok(ep)) return;
-    say('영상을 올리는 중이에요…'); c = await CLIP.upload(sb, who, blob, day);
+    say('영상을 올리는 중이에요…'); c = await CLIP.upload(sb, who, blob, up);   // 보관 기간은 올린 날부터
   } catch (e) { code = e.code && CLIP_ERR[e.code] ? e.code : 'NET'; }
   finally { clipBusy = false; if (!EP.ok(ep)) clipReset(); if (btn) btn.disabled = false; }
   if (!EP.ok(ep)) return;                          // 그사이 계정이 바뀜: 이 계정에는 남기지 않는다
   if (!c) { clipFill(); return toast(CLIP_ERR[code]); }
   const m = mem(mid); if (!m) { CLIP.remove(sb, c.p).catch(() => { }); clipReset(); return toast('그사이 회원이 삭제돼 영상을 저장하지 않았어요'); }
-  m.notes = [...(m.notes || []), { d: day, t, v, c }]; clipReset(); save();
+  noteAdd(m, { d: day, t, v, c }); clipReset(); save();
   if (memId === mid && $('sheet').classList.contains('open') && $('clipBox')) openMember(mid);
   toast('노트와 영상을 저장했어요');
 }
@@ -2845,9 +2885,9 @@ function noteList(m) {
   const a = (m.notes || []).map((n, i) => [n, i]).reverse(), up = ([n]) => MV.pinned(n, TODAY), cm = cmtCtx(m);
   const one = ([n, i]) => {
     const on = MV.pinned(n, TODAY), can = MV.pinned({ ...n, pin: true }, TODAY), hid = noteHidden(n, m), u = CLIP.urlOf(n, TODAY);
-    const bt = on || (can && !hid) ? `<button class="btn" data-act="notePin" data-id="${esc(m.id)}" data-i="${i}" data-k="${esc(noteKey(n))}">${on ? '고정 풀기' : '맨 위에 고정'}</button>` : '';
+    const bt = on || (can && !hid) ? `<button class="btn" data-act="notePin" data-id="${esc(m.id)}" data-i="${i}" data-k="${esc(noteKey(n))}">${on ? '고정 풀기' : '맨 위에 고정'}</button>` : '', del = u ? '' : `<button class="btn line" data-act="noteDel" data-id="${esc(m.id)}" data-i="${i}" data-k="${esc(noteKey(n))}">노트 지우기</button>`;   // 영상이 있으면 영상부터 지운다
     const say = hid ? `링크를 만들기 전 노트라 회원님께는 안 보여요${on ? '' : ' · 고정할 수 없어요'}` : on && u ? (n.t || n.v ? '영상이 지워져도 나머지는 고정된 채 남아요.' : '영상이 지워지면 고정도 풀려요. 계속 보이게 하려면 영상 링크로 넣어 주세요.') : '';
-    return `<div class="note">${on ? '<div class="pin">📌 고정한 노트</div>' : ''}<b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}${say ? `<div class="meta">${say}</div>` : ''}${bt}${cmtBox(n, m, cm)}</div>`;
+    return `<div class="note">${on ? '<div class="pin">📌 고정한 노트</div>' : ''}<b>${md(n.d)}</b>${esc(n.t)}${n.v && /^https:\/\//.test(n.v) ? ` <a href="${esc(n.v)}" target="_blank" rel="noopener">영상</a>` : ''}${clipOf(n, m)}${say ? `<div class="meta">${say}</div>` : ''}<div class="row">${bt}${del}</div>${cmtBox(n, m, cm)}</div>`;
   };
   return [...a.filter(up), ...a.filter(x => !up(x))].map(one).join('') || '<p class="meta">아직 노트가 없어요.</p>';
 }
