@@ -192,3 +192,25 @@ test('휴강 규칙: buildItems·pushViews가 rl을 맨 뒤로 전하고, 준비
   await pushViews(sb, s, 3, opt.today, true, true, true, true, true); assert.ok(got.p_items.every(x => x.data.pay && x.data.rtx)); await pushViews(sb, s, 3, opt.today, true, true, true, true); assert.ok(got.p_items.every(x => !('pay' in x.data) && !('rtx' in x.data) && !x.data.next.some(l => l.r)));
   assert.equal(await ruleReady({ rpc: async () => ({ data: true }) }), true); assert.equal(await ruleReady({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), false); await assert.rejects(ruleReady({ rpc: async () => ({ error: { code: '' } }) }));
 });
+
+// ---------- 날씨·공휴일·코치 사정 휴강의 답 (docs/spec/off.md) ----------
+import { offOut, listOffs } from '../member-share.js';
+const OFS = () => { const s = RUS(), l = s.lessons.filter(x => x.mid === 'm1' && x.status === 'plan').sort((a, b) => a.date < b.date ? -1 : 1)[0]; Object.assign(l, { status: 'off', why: '날씨비밀사유', of: { by: '2099-01-01' } }); return { s, l, m: s.members[0] }; };
+test('휴강 답: 적어 둔 칸만 보내고 사유·이름·다른 분의 답은 버린다', () => {
+  assert.deepEqual(offOut(undefined), []); assert.deepEqual(offOut([]), []);
+  const x = { id: 7, d: '2027-01-02', t: '19:00', st: 'mk', w: 'y', wt: 5, by: '2027-01-05', ask: false, tm: true, p0: 'a', p1: 'b', e0: 'c', e1: 'd', pre: true, mt: { d: '2027-01-09', t: '10:00', mid: 'm9', name: '남' } };
+  assert.equal(offOut([{ ...x, nx: true }])[0].nx, true); assert.ok(!('nx' in offOut([{ ...x, nx: false }])[0]));
+  assert.deepEqual(offOut([{ ...x, why: '날씨', names: ['남'], s: 'c' }]), [{ ...x, id: '7', mt: { d: '2027-01-09', t: '10:00' } }]);
+  assert.deepEqual(offOut([{ id: 'a', d: '2027-01-02', t: '19:00', st: 'wait', by: '2027-01-05', ask: true }]), [{ id: 'a', d: '2027-01-02', t: '19:00', st: 'wait', w: '', wt: 0, by: '2027-01-05', ask: true, tm: false, p0: '', p1: '', e0: '', e1: '', pre: false }]);
+});
+test('휴강 답: of가 꺼져 있거나 휴강이 없거나 설정을 켜기 전이면 완전히 같음, 반원에게는 안 감', () => {
+  const { s, l, m } = OFS(), on = buildView(s, m, { ...ro, of: true }), no = buildView(s, m, ro); assert.ok(!('off' in no)); assert.equal(JSON.stringify(buildView(s, m, { ...ro, of: false })), JSON.stringify(no));
+  assert.equal(on.off.length, 1); assert.deepEqual(on.off, offOut(RL.offViewOf(s, m, opt.today))); assert.deepEqual([on.off[0].id, on.off[0].d], [l.id, l.date]); const { off, ...rest } = on; assert.deepEqual(rest, no); assert.ok(!JSON.stringify(on).includes('비밀사유'));
+  delete s.rule.ot; assert.equal(JSON.stringify(buildView(s, m, { ...ro, of: true })), JSON.stringify(buildView(s, m, ro))); const r = RUS(); assert.equal(JSON.stringify(buildView(r, r.members[0], { ...ro, of: true })), JSON.stringify(buildView(r, r.members[0], ro)));
+  const g = s.groups[0]; assert.ok(!('off' in buildGView(s, g, g.people[1], { ...ro, of: true })));
+});
+test('휴강 답: buildItems·pushViews가 of를 맨 뒤로 전하고, listOffs는 SQL 전이면 NO_SQL', async () => {
+  const { s } = OFS(); let got; const sb = { rpc: async (f, a) => { if (f === 'mv_push') got = a; return { data: f === 'mv_list' ? [{ mid: 'm1' }, { mid: 'g:g1:px' }] : 1 }; } }, has = () => got.p_items.map(x => 'off' in x.data);
+  await pushViews(sb, s, 3, opt.today, true, true, true, true, true, true); assert.deepEqual(has(), [true, false]); await pushViews(sb, s, 3, opt.today, true, true, true, true, true); assert.deepEqual(has(), [false, false]);
+  assert.deepEqual(await listOffs({ rpc: async f => ({ data: [f] }) }), ['mv_off_list']); await assert.rejects(listOffs({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), e => e.code === 'NO_SQL');
+});

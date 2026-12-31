@@ -250,7 +250,9 @@ export function merge(base, mine, theirs, opts = {}) {
       const out = fieldsOf(b, m, t, ['status', 'why', 'at', 'here', 'chg']);
       const src = side === 'mine' ? m : side === 'theirs' ? t : side === 'both' ? t : (b || t);
       for (const k of ['status', 'why', 'here', 'chg']) if (src[k] !== undefined) out[k] = src[k];
-      if (src.mr && (side === 'mine' || side === 'theirs')) out.mr = clone(src.mr); if (out.status !== 'miss') dropMr(out);   // 회원 사정 표시는 휴강을 정한 쪽을 따른다
+      if (src.mr && (side === 'mine' || side === 'theirs')) out.mr = clone(src.mr); if (out.status !== 'miss') dropMr(out);
+      if (out.status !== 'off') delete out.of;       // 휴강 답 (rule.js): 휴강이 아니면 떼고, 양쪽에서 답을 적었으면 나중 것
+      else if (m.of && t.of && !eq(m.of, b?.of) && !eq(t.of, b?.of)) out.of = clone(!m.of.w !== !t.of.w ? (m.of.w ? m.of : t.of) : (+m.of.wt || 0) > (+t.of.wt || 0) ? m.of : t.of);   // 회원 사정 표시는 휴강을 정한 쪽을 따른다
       const at = side === 'both' ? [m.at, t.at].filter(x => x != null).sort((x, y) => x - y)[0] : side === 'none' ? field(b?.at, m.at, t.at) : src.at;
       if (at != null) out.at = at;
       lessons.push(out);
@@ -416,7 +418,7 @@ export function merge(base, mine, theirs, opts = {}) {
     for (let i = payments.length - 1; i >= 0; i--) if (payments[i].mid === mid) payments.splice(i, 1);
     payments.push(...rp.payments.map(clone));
     const rl = byId(rp.lessons);
-    for (const l of lessons) if (l.mid === mid && rl.has(l.id)) { const x = rl.get(l.id); for (const k of RP_FIELDS) { if (x[k] !== undefined) l[k] = clone(x[k]); else delete l[k]; } }
+    for (const l of lessons) if (l.mid === mid && rl.has(l.id)) { const x = rl.get(l.id); for (const k of RP_FIELDS) { if (x[k] !== undefined) l[k] = clone(x[k]); else delete l[k]; } if (l.status !== 'off') delete l.of; }
     notes.push({ code: 'replay', mid, left: mi >= 0 ? leftRaw({ lessons }, members[mi]) : null });
   }
 
@@ -736,7 +738,7 @@ function applyBundle(data, c, X, O) {
     for (const k of ['pre', 'num']) { if (x && x[k] !== undefined) l[k] = x[k]; else delete l[k]; }
   }
 }
-function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here', 'chg', 'mr']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
+function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here', 'chg', 'mr', 'of']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
 
 const sideName = (X, side) => X.devName || (side === 'mine' ? '이 기기' : '다른 기기');
 const payBrief = p => ({ id: p.id, date: p.date, how: p.how, amt: p.amt, plan: p.plan, next: p.next || undefined });

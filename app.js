@@ -86,7 +86,7 @@ function leftHtml(m, withK) {
   return a < 0 ? `<b class="over">${t}${withK ? ` (${-a}회 초과)` : ''}</b>` : t;
 }
 function pendingMakeups() {
-  return L.needMks(S).filter(l => !l.gid && (() => { const m = mem(l.mid); return m && !isEnd(m); })())
+  return L.needMks(S).filter(l => !l.gid && RL.wantMk(S, l, todayNow()) && (() => { const m = mem(l.mid); return m && !isEnd(m); })())
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 // 그룹반 1인 회차
@@ -206,7 +206,11 @@ function slotRemoved(s) { L.removeLessons(S, l => l.slotId === s.id && l.status 
 // ---------- 레슨 상태 바꾸기 ----------
 // 처리 시각 저장, 기록 쌓기, 중복 방지는 logic.js의 applyStatus가 해요. 바뀐 게 없으면 null
 // 선결제가 있고 남은 0이면 다음 레슨에서 새 등록분이 자동으로 시작된다(logic.js processLesson). 돌려주는 값 { prev, renew } 또는 null
-function setStatus(l, st, why, via) { return L.processLesson(S, l, st, why, { via, today: todayNow() }); }
+function setStatus(l, st, why, via) {
+  const t = todayNow(), fit = st === 'off' && l.status !== 'off' && RL.offFits(S, l, t), r = L.processLesson(S, l, st, why, { via, today: t });
+  if (r && fit) RL.markOff(S, l, t);             // 날씨·공휴일·코치 사정: 보강을 원하는지 답을 기다린다 (docs/spec/off.md)
+  return r;
+}
 // rl: 회원 사정 휴강의 규칙(레슨 → rule.js check), cut: 휴강 대신 1회 차감할 레슨
 async function markMany(ls, st, why, via, rl, cut = []) {
   ls = ls.slice().sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));   // 같은 회원 여러 레슨은 시간 순서대로
@@ -297,8 +301,8 @@ function mkTxt(l, short) {
 function lessonRow(l, quick) {
   const m = l.mid && mem(l.mid), g = l.gid && grp(l.gid);
   const b = bdg(l), plan = l.status === 'plan';
-  const sub = [g ? (L.isGm(l) ? L.gmNames(S, l, l.status === 'ok' ? L.gCame(l) : l.who).join(', ') : `${gPeople(g).length}/${g.cap || 8}명`) : '', mkTxt(l), whyT(l), l.memo || ''].filter(Boolean).join(' · ');
-  const needMk = m && !isEnd(m) && L.needMk(S, l);
+  const sub = [g ? (L.isGm(l) ? L.gmNames(S, l, l.status === 'ok' ? L.gCame(l) : l.who).join(', ') : `${gPeople(g).length}/${g.cap || 8}명`) : '', mkTxt(l), whyT(l), OF_T[RL.offState(S, l, todayNow())] || '', l.memo || ''].filter(Boolean).join(' · ');
+  const needMk = m && !isEnd(m) && RL.wantMk(S, l, todayNow());
   const li = `<button class="li" data-lesson="${esc(l.id)}"><span class="t">${esc(l.time)}</span><span class="nm">${esc(labelOf(l))}${sub ? `<small ${mkTxt(l) ? 'class="mk2"' : ''}>${esc(sub)}</small>` : ''}</span>
   <span class="r">${numOf(l) ? `<span class="n">${numOf(l)}회차</span>${L.payMark(S, m, l) ? `<span class="n">${esc(L.payMark(S, m, l))}</span>` : ''}` : l.code ? `<span class="n">${esc(l.code)}</span>` : ''}${m && isHold(m) ? '<span class="b hold">보류</span>' : ''}${plan && waitOf(m) && L.inCur(m, l) ? waitB(waitOf(m)) : quick && plan && m ? (L.inCur(m, l) ? leftN(m) : '<span class="n">이전 등록분</span>') : `<span class="b ${b[1]}">${b[0]}${needMk ? '<span class="pc">, 보강 필요</span>' : ''}</span>`}</span></button>`;
   if (!quick || !isPC() || !plan) return li;
@@ -308,7 +312,7 @@ function lessonRow(l, quick) {
 function packRow(p, quick) {
   if (p.length < 2) return lessonRow(p[0], quick);
   const plan = p.filter(l => l.status === 'plan'), id = esc(p[0].id), st = [...new Set(p.map(l => l.status))], ms = p.map(l => mem(l.mid)), a = ms.map(leftRaw), b = BADGE[st[0]] || ['', ''];
-  const sub = [`${p.length}:1`, ...(st.length > 1 ? p.map(l => `${labelOf(l)} ${BADGE[l.status]?.[0] || ''}`) : []), ...new Set(p.flatMap(l => [mkTxt(l), whyT(l)]))].filter(Boolean).join(' · ');
+  const sub = [`${p.length}:1`, ...(st.length > 1 ? p.map(l => `${labelOf(l)} ${BADGE[l.status]?.[0] || ''}`) : []), ...new Set(p.flatMap(l => [mkTxt(l), whyT(l), OF_T[RL.offState(S, l, todayNow())]]))].filter(Boolean).join(' · ');
   const li = `<button class="li" data-act="tmOpen" data-id="${id}"><span class="t">${esc(p[0].time)}</span><span class="nm">${esc(packName(p))}<small>${esc(sub)}</small></span><span class="r">${st.length > 1 ? plan.length ? '<span class="b plan">일부 처리</span>' : '' : quick && plan.length ? ms.find(waitOf) && p.every((l, i) => L.inCur(ms[i], l)) ? waitB(waitOf(ms.find(waitOf))) : `<span class="n">남은 <b class="${Math.min(...a) <= 1 ? 'low' : ''}">${new Set(a).size > 1 ? a.join('·') : a[0]}</b>회</span>` : `<span class="b ${b[1]}">${b[0]}</span>`}</span></button>`;
   if (!quick || !isPC() || !plan.length) return li;
   return `<div class="lr">${li}<span class="ra"><button class="btn pri" data-act="tmOk" data-id="${id}" aria-label="${esc(packName(plan))} 모두 진행">모두 진행</button><button class="btn" data-act="tmOpen" data-id="${id}">노쇼·휴강</button></span></div>`;
@@ -327,7 +331,7 @@ function rnB(m) {
 }
 function stBadges(m) {
   if (isEnd(m)) return '<span class="b end">종료</span>';
-  return (isHold(m) ? '<span class="b hold">보류</span>' : '') + rnB(m) + (L.isDue(S, m) ? `<span class="b due">결제 예정${L.dueDay(S, m) ? ' ' + md(L.dueDay(S, m)) : ''}</span>` : '') + ((!isEnd(m) && S.lessons.some(l => l.mid === m.id && !l.gid && L.needMk(S, l))) ? '<span class="b mk">보강</span>' : '');
+  return (isHold(m) ? '<span class="b hold">보류</span>' : '') + rnB(m) + (L.isDue(S, m) ? `<span class="b due">결제 예정${L.dueDay(S, m) ? ' ' + md(L.dueDay(S, m)) : ''}</span>` : '') + ((!isEnd(m) && S.lessons.some(l => l.mid === m.id && !l.gid && RL.wantMk(S, l, todayNow()))) ? '<span class="b mk">보강</span>' : '');
 }
 function memberRow(m, sub, bd = stBadges(m)) {
   if (sub == null && m.team) sub = [slotTxt(m), `${m.type} ${T.mates(S, m).map(x => x.name).join('·')}`].filter(Boolean).join(' · ');
@@ -574,7 +578,7 @@ function careHtml(all) {
     ...S.members.filter(m => needRenew(m) || renNew(m)).map(m => ({ m, x: rnS(m), nw: renNew(m) })).map(o => ({ ...o, o: o.nw ? -1 : o.x?.over ? 0 : o.x?.k === 'stop' ? 1 : 2 })).sort((a, b) => a.o - b.o)
       .map(({ m, x, nw }) => nw ? row(`data-member="${esc(m.id)}"`, 'due', '회원 답', m.name, REN_T[renOf(m).ans]) : row(`data-member="${esc(m.id)}"`, x?.k === 'hold' && !x.over ? 'hold' : 'warn', x?.k === 'hold' ? (x.over ? '대기 끝' : '대기') : '재등록', m.name, x?.k === 'hold' ? (x.over ? '정해 주세요' : x.days ? `${x.days}일 남음` : '오늘까지') : x?.k === 'stop' ? '종료할까요?' : L.isDue(S, m) ? `결제 예정${L.dueDay(S, m) ? ' ' + md(L.dueDay(S, m)) : ''}` : x?.k === 'go' ? '이어가기' : `남은 ${leftRaw(m)}회${x?.a ? ` · ${L.RN_LABEL[x.a]}` : ''}`)),
     ...groupsRenew().map(({ g, p }) => row(`data-group="${esc(g.id)}"`, 'warn', '재등록', p.name, esc(g.name))),
-    ...pendingMakeups().map(l => row(`data-lesson="${esc(l.id)}" data-sec="mkBox"`, 'mk', '보강', labelOf(l), RL.lateMk(l, todayNow()) ? '기한 지남' : RL.dueMk(l) ? `${md(l.mr.by)}까지` : `${md(l.date)} 휴강`)),
+    ...pendingMakeups().map(l => row(`data-lesson="${esc(l.id)}" data-sec="mkBox"`, 'mk', '보강', labelOf(l), RL.lateMk(l, todayNow()) ? '기한 지남' : RL.dueMk(l) ? `${md(l.mr.by)}까지` : l.of ? `${md(l.date)} 보강 희망` : `${md(l.date)} 휴강`)),
     ...groupsMk().map(({ g, p }) => row(`data-group="${esc(g.id)}"`, 'mk', '보강', p.name, esc(g.name))),
     ...dueOnly().map(m => row(`data-member="${esc(m.id)}"`, 'due', '결제 예정', m.name, L.dueDay(S, m) ? dayK(L.dueDay(S, m)) : '날짜 미정')),
     ...groupsDue().map(({ g, p }) => row(`data-group="${esc(g.id)}"`, 'due', '결제 예정', p.name, esc(g.name)))];
@@ -628,7 +632,7 @@ function memberListHtml() {
   if (filter === 'renew') return renewHtml();
   if (filter === 'makeup') {
     const gs = gLive().filter(g => gWaits(g).length);
-    return `<p class="meta" style="margin:0 4px 10px">휴강 후 아직 보강을 안 잡은 레슨이에요.</p>` + listHtml(pendingMakeups(), l => `<button class="li" data-lesson="${esc(l.id)}" data-sec="mkBox"><span class="t">${md(l.date)}</span><span class="nm">${esc(labelOf(l))}<small>${esc(l.status === 'miss' ? ['회원 휴강', whyT(l), l.mr?.x ? '예외' : l.mr?.by ? (RL.lateMk(l, todayNow()) ? `기한 ${md(l.mr.by)} 지남` : `${md(l.mr.by)}까지`) : ''].filter(Boolean).join(' · ') : l.why || '')}</small></span><span class="r"><span class="b ${RL.lateMk(l, todayNow()) ? 'warn' : 'mk'}">${RL.lateMk(l, todayNow()) ? '정해 주세요' : '보강 잡기'}</span></span></button>`, '보강할 레슨이 없어요.') +
+    return `<p class="meta" style="margin:0 4px 10px">휴강 후 아직 보강을 안 잡은 레슨이에요.</p>` + listHtml(pendingMakeups(), l => `<button class="li" data-lesson="${esc(l.id)}" data-sec="mkBox"><span class="t">${md(l.date)}</span><span class="nm">${esc(labelOf(l))}<small>${esc(l.status === 'miss' ? ['회원 휴강', whyT(l), l.mr?.x ? '예외' : l.mr?.by ? (RL.lateMk(l, todayNow()) ? `기한 ${md(l.mr.by)} 지남` : `${md(l.mr.by)}까지`) : ''].filter(Boolean).join(' · ') : [l.why, l.of ? '보강 희망' : ''].filter(Boolean).join(' · '))}</small></span><span class="r"><span class="b ${RL.lateMk(l, todayNow()) ? 'warn' : 'mk'}">${RL.lateMk(l, todayNow()) ? '정해 주세요' : '보강 잡기'}</span></span></button>`, '보강할 레슨이 없어요.') + offWaitHtml() +
       (gs.length ? '<h2>그룹반</h2>' + listHtml(gs, g => { const pd = gWaits(g); return `<button class="li" data-group="${esc(g.id)}"><span class="t">${esc(g.time)}</span><span class="nm">${esc(g.name)} ${DAYS[g.day]}<small>${pd.map(p => esc(p.name)).join(', ')}</small></span><span class="r">${pd.length >= gMin(g) ? '<span class="b mk">보강 가능</span>' : `<span class="b plan">${pd.length}명 대기</span>`}</span></button>`; }, '') : '');
   }
   const gs = gLive(), nb = '<button class="btn w" style="margin:10px 0" data-act="gNew">그룹반 만들기</button>', ml = memList(byName(S.members.filter(active)), '회원이 없어요. "회원 추가"를 눌러 시작하세요.');
@@ -723,7 +727,7 @@ function openLesson(id, unlock) {
   const hd = `<div class="shh" data-sh="snug"><div class="hi"><div class="k">${dayK(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}–${endT(l.time, l.dur)}${numTxt ? '<br>' + numTxt.slice(3) : ''}${l.kind === 'makeup' && L.mkFrom(S, l) ? `<br>${mkTxt(l)}` : ''}</div><div class="lf">${cur ? `남은 <b class="${leftRaw(m) < 0 ? 'over' : ''}">${leftRaw(m)}</b> / ${esc(m.total || '-')}회` : ''}</div></div>
   ${l.status === 'plan' ? rlLine(l) + (l.mr?.mv ? `<button class="btn w" style="margin-top:8px" data-act="mvFree" data-id="${esc(l.id)}">시간 변경에 쓴 보강 1회 취소</button>` : '') : ''}${cur ? (leftRaw(m) < 0 ? `<div class="k over">${-leftRaw(m)}회 초과 진행</div>` : '') : `<div class="k"><b>${preWord(m, l)} · ${l.status === 'plan' ? '처리해도 ' : ''}지금 남은 횟수에서 안 빠짐</b></div>`}${lockLine}
   ${locked ? '' : `<button class="go" data-ls="ok">진행${c1}</button><div class="nbs"><button class="nb" data-ls="noshow" aria-label="노쇼${c1}">노쇼</button><button class="nb" data-act="offL" data-id="${esc(l.id)}">휴강</button><button class="nb" data-x="tog" data-v="mvBox">시간 변경</button></div>${l.status !== 'plan' ? '<button class="nb" data-ls="plan">예정으로 되돌리기</button>' : ''}`}</div>`;
-  const mk = (l.status === 'miss' || l.status === 'off') ? `<div class="card" id="mkBox" style="margin-top:16px"><h2>보강</h2>${rlMk(l)}${L.mkOf(S, l) ? (x => `<button class="btn w" data-lesson="${esc(x.id)}">${md(x.date)} (${DAYS[wdOf(x.date)]}) ${esc(x.time)} 보강 보기</button>`)(L.mkOf(S, l)) : `<div class="g2"><div><label for="mkDate">날짜</label><input type="date" id="mkDate" value="${addDays(TODAY, 1)}"></div><div><label for="mkTimeH">시간</label>${timeSel('id="mkTime"', l.time, 'mkTimeH')}</div></div><label for="mkDur">길이</label><select id="mkDur">${minOpts(l.dur)}</select>${pkMk.length ? `<label class="ck"><input type="checkbox" id="mkAll" checked> ${esc(packName(pkMk))}님도 같은 시간에 보강</label>` : ''}<div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="makeMk" data-id="${esc(l.id)}">보강 잡기</button>${l.mr && l.status === 'miss' ? `<button class="btn" data-act="rlCut" data-id="${esc(l.id)}">횟수 차감</button>` : `<button class="btn" data-act="skipMk" data-id="${esc(l.id)}">보강 안 함</button>`}</div>`}</div>` : '';
+  const mk = (l.status === 'miss' || l.status === 'off') ? `<div class="card" id="mkBox" style="margin-top:16px"><h2>보강</h2>${rlMk(l)}<div id="ofBox" data-id="${esc(l.id)}">${offBox(l)}</div>${L.mkOf(S, l) ? (x => `<button class="btn w" data-lesson="${esc(x.id)}">${md(x.date)} (${DAYS[wdOf(x.date)]}) ${esc(x.time)} 보강 보기</button>`)(L.mkOf(S, l)) : `<div class="g2"><div><label for="mkDate">날짜</label><input type="date" id="mkDate" value="${addDays(TODAY, 1)}"></div><div><label for="mkTimeH">시간</label>${timeSel('id="mkTime"', l.time, 'mkTimeH')}</div></div><label for="mkDur">길이</label><select id="mkDur">${minOpts(l.dur)}</select>${pkMk.length ? `<label class="ck"><input type="checkbox" id="mkAll" checked> ${esc(packName(pkMk))}님도 같은 시간에 보강</label>` : ''}<div class="row" style="margin-top:10px"><button class="btn pri grow" data-act="makeMk" data-id="${esc(l.id)}">보강 잡기</button>${l.mr && l.status === 'miss' ? `<button class="btn" data-act="rlCut" data-id="${esc(l.id)}">횟수 차감</button>` : l.of ? '' : `<button class="btn" data-act="skipMk" data-id="${esc(l.id)}">보강 안 함</button>`}</div>`}</div>` : '';
   const h = `${hd}${mk}
   ${locked ? '' : mvBox(l)}
   ${l.memo ? `<p class="lm"><b>메모</b> ${esc(l.memo)}</p>` : ''}
@@ -755,7 +759,7 @@ function openTeam(id, mv) {
   openSheet(packName(p), `<div class="shh" data-sh="snug"><div class="hi"><div class="k">${dayK(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}–${endT(l.time, l.dur)}<br>${p.length}:1 레슨</div></div>
   ${n ? `<button class="go" data-act="tmOk" ${I}>${n === p.length ? '모두 진행 (각 1회 차감)' : `남은 ${n}명 진행 (각 1회 차감)`}</button><div class="nbs"><button class="nb" data-act="tmOff" ${I}>${n === p.length ? '모두 휴강' : `남은 ${n}명 휴강`}</button><button class="nb" data-x="tog" data-v="mvBox">시간 변경</button></div>` : ''}</div>
   <p class="meta" style="margin:14px 4px 6px">한 분만 노쇼이거나 못 오시면 그분을 눌러 주세요.</p>
-  <div class="list">${p.map(x => `<button class="li m" data-lesson="${esc(x.id)}"><span class="nm">${esc(labelOf(x))}<small>${esc([numOf(x) ? numOf(x) + '회차' : '', mkTxt(x), whyT(x)].filter(Boolean).join(' · ') || (L.inCur(mem(x.mid), x) ? '' : '이전 등록분'))}</small></span><span class="r">${leftN(mem(x.mid))}<span class="b ${bdg(x)[1]}">${bdg(x)[0]}</span></span></button>`).join('')}</div>
+  <div class="list">${p.map(x => `<button class="li m" data-lesson="${esc(x.id)}"><span class="nm">${esc(labelOf(x))}<small>${esc([numOf(x) ? numOf(x) + '회차' : '', mkTxt(x), whyT(x), OF_T[RL.offState(S, x, todayNow())]].filter(Boolean).join(' · ') || (L.inCur(mem(x.mid), x) ? '' : '이전 등록분'))}</small></span><span class="r">${leftN(mem(x.mid))}<span class="b ${bdg(x)[1]}">${bdg(x)[0]}</span></span></button>`).join('')}</div>
   ${n ? mvBox(l).replace('data-act="moveL"', 'data-act="tmMove"').replace('이 레슨만 바꾸기', `${n === p.length ? '모두' : `남은 ${n}명`} 이 시간으로 바꾸기`) : ''}`);
   if (mv && $('mvBox')) { $('mvBox').hidden = false; $('mvBox').scrollIntoView({ block: 'center' }); }
 }
@@ -788,17 +792,57 @@ function cutL(l, via) {
   const prev = L.cutMiss(S, l, { via }); return prev && { undo: () => L.restoreLesson(S, l, prev) };
 }
 function cutToast(l, u) { const m = mem(l.mid); toast('', () => { if (!S.lessons.includes(l)) return false; u.undo(); save(); render(); }, `${esc(labelOf(l))} ${md(l.date)} 회원 사정 · 1회 차감 · ${leftHtml(m, true)}`, `${labelOf(l)} ${md(l.date)} 차감 취소`); }
+// ---------- 날씨·공휴일·코치 사정 휴강 (docs/spec/off.md) ----------
+const OF_T = { wait: '답 기다림', want: '보강 희망', no: '연기' };
+// 답이 없는데 보강을 잡으면 원하신 것으로 적는다 (날짜를 바꾸려고 보강을 지웠을 때 보강 목록에 다시 나오게)
+const ofBook = l => { if (l.of && !l.of.w) RL.setWant(l, 'y', 'c'); };
+// 이 휴강으로 결제일이 어떻게 되는지 한 줄
+function offDayTxt(l) {
+  const m = mem(l.mid), x = RL.offDays(S, l, todayNow()); if (!m) return '';
+  if (L.openPrepays(S, m).length) return '다음 회차를 이미 결제하셔서 결제는 그대로이고, 일정만 한 번 뒤로 가요.';
+  if (m.due && m.dueOn) return `결제 예정일 ${md(m.dueOn)}은 직접 적으신 날이라 그대로 뒀어요. 필요하면 회원 정보에서 고쳐 주세요.`;
+  return x.p0 && x.p1 && x.p0 !== x.p1 ? `다음 결제일 ${md(x.p0)} → ${md(x.p1)}` : '';
+}
+function offBox(l) {
+  const t = todayNow(), st = RL.offState(S, l, t); if (!st || st === 'mk') return '';
+  if (L.mkOf(S, l)) return `<p class="meta hi" style="margin:0 0 8px">잡은 보강도 쉬었어요. ${st === 'want' ? '아래 보강 레슨을 열어 다시 잡아 주세요.' : '보강 없이 한 번 뒤로 미뤄요.'}${(d => d && '<br>' + d)(offDayTxt(l))}</p>`;
+  const pk = T.packOf(S, l).filter(x => x === l || (x.status === 'off' && x.of)), many = pk.length > 1, d = offDayTxt(l);
+  const who = x => { const w = x.of.w || (t > x.of.by ? 'n' : ''), B = (v, n) => `<button class="btn ${w === v ? 'pri' : ''} grow" data-act="ofW" data-id="${esc(x.id)}" data-w="${v}" aria-pressed="${w === v}">${n}</button>`;
+    return `${many ? `<h3 style="margin:12px 0 0">${esc(labelOf(x))}</h3>` : ''}<p class="meta" style="margin:6px 0 0">${x.of.w ? `${x.of.s === 'm' ? '회원 화면에서 고른 답' : '코치님이 적은 답'} · ${ackT(x.of.wt)}` : w ? '답이 없어 연기로 정해졌어요' : '아직 답이 없어요'}</p><div class="row" style="margin-top:8px">${B('y', '보강 원해요')}${B('n', '미뤄도 돼요')}</div>`; };
+  return `<p class="${st === 'want' ? 'over' : 'meta hi'}" style="margin:0">${st === 'wait' ? `보강을 원하시는지 ${dayK(l.of.by)}까지 답을 기다려요. 답이 없으면 한 번 뒤로 미뤄요.` : st === 'want' ? '보강을 원하셔요. 날짜를 정해 주세요.' : `보강 없이 한 번 뒤로 미뤄요.${many ? ' 함께 하는 분이 모두 원하실 때만 보강해요.' : ''}`}</p>${d ? `<p style="margin:6px 0 0">${d}</p>` : ''}${pk.map(who).join('')}<p class="meta" style="margin:12px 0 0">${st === 'want' ? '' : '그래도 보강하시려면 아래에서 날짜를 정하세요. '}${L.inCur(mem(l.mid), l) ? '보강을 잡으면 결제일은 원래대로예요.' : '지난 회차에 쉰 레슨이라, 보강하면 이번 회차의 1회로 진행하고 결제일이 한 번 당겨져요.'}</p>`;
+}
+const offFill = () => { const el = $('ofBox'), l = el && S.lessons.find(x => x.id === el.dataset.id); if (l) el.innerHTML = offBox(l); };
+function offWaitHtml() {
+  const ps = T.packs(S, S.lessons.filter(l => l.of && RL.offState(S, l, todayNow()) === 'wait' && mem(l.mid) && !isEnd(mem(l.mid))).sort((a, b) => a.date + a.time < b.date + b.time ? -1 : 1));
+  return ps.length ? '<h2>답을 기다리는 휴강</h2>' + listHtml(ps, p => `<button class="li" data-lesson="${esc(p[0].id)}" data-sec="mkBox"><span class="t">${md(p[0].date)}</span><span class="nm">${esc(packName(p))}<small>${esc([p[0].why, p.length > 1 ? `답 ${p.filter(x => x.of.w).length}/${p.length}명` : ''].filter(Boolean).join(' · '))}</small></span><span class="r"><span class="b plan">${md(p[0].of.by)}까지</span></span></button>`, '') : '';
+}
+// 회원이 남긴 답 받기 (supabase-member-off.sql). 저장하거나 받는 중이면 다음번에 옮긴다
+let ofOn = false, ofAt = 0, ofNoAt = 0, ofGen = 0;
+async function offLoad(force) {
+  if (!mvReady() || !MV.listOffs || !RL.offOn(S) || Date.now() - ofNoAt < 600000 || (!force && Date.now() - ofAt < 5000)) return false;
+  const ep = EP.take(), g = ++ofGen; ofAt = Date.now(); let x;
+  try { x = await MV.listOffs(sb); if (!EP.ok(ep) || g !== ofGen) return false; }
+  catch (e) { if (EP.ok(ep) && e.code === 'NO_SQL') { ofNoAt = Date.now(); ofOn = false; } return false; }
+  if (!ofOn) { ofOn = true; mvDue = true; }       // 처음 성공: 회원 화면에 버튼이 보이게 한 번 더 올림
+  if (pushing || pulling || pendingApply || blocked) return false;
+  const was = JSON.stringify(S.lessons.filter(l => l.of).map(l => l.of)), ch = RL.takeOffs(S, x || []);
+  if (JSON.stringify(S.lessons.filter(l => l.of).map(l => l.of)) === was) return true;
+  save(); render(); offFill();
+  if (ch.length) toast(ch.length === 1 ? `${labelOf(ch[0])}님이 ${md(ch[0].date)} 휴강에 "${ch[0].of.w === 'y' ? '보강을 원해요' : '미뤄도 괜찮아요'}"라고 답했어요` : `휴강 답이 ${ch.length}건 왔어요`);
+  return true;
+}
 // ---------- 규칙 설정 ----------
 function openRule() {
-  const on = RL.ruleOf(S), v = on || RL.DEF, n = (id, t, x, u) => `<label for="${id}">${t}</label><div class="un"><input id="${id}" inputmode="numeric" maxlength="2" value="${esc(x)}"><span>${u}</span></div>`;
-  openSheet('휴강 규칙', `<p class="meta hi" style="margin-top:0">${on ? '고치면 지금부터 바뀐 규칙으로 계산해요. 이미 처리한 레슨은 그대로예요.' : '회원 사정으로 레슨을 쉴 때의 규칙이에요. 기본값을 확인하고 시작해 주세요. 지금 회원은 다음에 결제한 회차부터 적용돼요. 쓰시는 기기를 모두 새 버전으로 연 뒤에 켜 주세요.'}</p>
-  <div class="card"><h2>1:1~4:1</h2><div class="g2"><div>${n('ruN', '회차당 보강', v.mk, '회')}</div><div>${n('ruP', '기한: 결제일 며칠 전', v.pre, '일 전')}</div></div>${n('ruL', '회차 마지막 레슨의 기한: 결제일 뒤', v.last, '일까지')}<label for="ruT">회원에게 보일 안내</label><textarea id="ruT" rows="3" maxlength="200">${esc(v.txt)}</textarea></div>
+  const R = RL.ruleOf(S), on = R?.ot ? R : null, v = R || RL.DEF, n = (id, t, x, u) => `<label for="${id}">${t}</label><div class="un"><input id="${id}" inputmode="numeric" maxlength="2" value="${esc(x)}"><span>${u}</span></div>`;
+  openSheet('휴강 규칙', `<p class="meta hi" style="margin-top:0">${on ? '고치면 지금부터 바뀐 규칙으로 계산해요. 이미 처리한 레슨은 그대로예요.' : '레슨을 쉴 때의 규칙이에요. 기본값을 확인하고 시작해 주세요. 지금 회원은 다음에 결제한 회차부터 적용돼요. 쓰시는 기기를 모두 새 버전으로 연 뒤에 켜 주세요.'}${R && !on ? '<br><b>"날씨·공휴일·코치 사정"이 새로 생겼어요. 나머지는 지금 쓰시는 그대로예요.</b>' : ''}</p>${R && !on ? ofSet(v, n) : ''}
+  <div class="card"><h2>1:1~4:1 회원 사정</h2><div class="g2"><div>${n('ruN', '회차당 보강', v.mk, '회')}</div><div>${n('ruP', '기한: 결제일 며칠 전', v.pre, '일 전')}</div></div>${n('ruL', '회차 마지막 레슨의 기한: 결제일 뒤', v.last, '일까지')}<label for="ruT">회원에게 보일 안내</label><textarea id="ruT" rows="3" maxlength="200">${esc(v.txt)}</textarea></div>${R && !on ? '' : ofSet(v, n)}
   <div class="card"><h2>그룹</h2><label for="ruG" style="margin-top:0">회원 사정 불참</label><select id="ruG"><option value="">보강 없이 1회 차감</option><option value="1" ${v.gmk ? 'selected' : ''}>보강 허용 (차감 없이 보강 대기)</option></select><label for="ruGT">회원에게 보일 안내</label><textarea id="ruGT" rows="2" maxlength="200">${esc(v.gtxt)}</textarea></div>
-  <button class="btn pri w" data-act="ruleSave">${on ? '저장' : '확인하고 시작'}</button>${on || S.ruleNo ? '' : '<button class="btn w" style="margin-top:8px" data-act="ruleNo">나중에 정하기</button>'}`);
+  <button class="btn pri w" data-act="ruleSave">${on ? '저장' : '확인하고 시작'}</button>${on || (R ? S.ruleNo2 : S.ruleNo) ? '' : '<button class="btn w" style="margin-top:8px" data-act="ruleNo">나중에 정하기</button>'}`);
 }
-const ruleCard = () => { const R = RL.ruleOf(S); return `<div class="card"><h2>휴강 규칙</h2><p class="meta">${R ? `1:1~4:1은 회차당 보강 ${R.mk}회, 그룹 불참은 ${R.gmk ? '보강 허용' : '1회 차감'}. ${dayK(ymd(new Date(R.at)))}부터 사용 중이에요.` : '아직 켜지 않았어요. 켜기 전에는 지금까지와 똑같아요.'}</p><button class="btn w" data-act="ruleOpen">${R ? '규칙 고치기' : '기본값 보고 시작하기'}</button></div>`; };
-const ruleWant = () => !RL.ruleOf(S) && !S.ruleNo && !isBlank();
-const ruleBar = () => ruleWant() ? '<button class="btn w" style="margin:0 0 12px" data-act="ruleOpen">새 휴강 규칙 확인하기</button>' : '';
+const ofSet = (v, n) => `<div class="card"><h2>1:1~4:1 날씨·공휴일·코치 사정</h2><p class="meta">횟수는 줄지 않고, 레슨과 다음 결제일이 한 번 뒤로 가요. 보강을 원하시면 코치님이 날짜를 정하고, 결제일은 원래대로예요. 2:1~4:1은 모두 원하실 때만 보강해요.</p>${n('ruW', '보강을 원하는지 답을 기다리는 기간', v.wd, '일')}</div>`;
+const ruleCard = () => { const R = RL.ruleOf(S); return `<div class="card"><h2>휴강 규칙</h2><p class="meta">${R ? `1:1~4:1은 회차당 보강 ${R.mk}회, 그룹 불참은 ${R.gmk ? '보강 허용' : '1회 차감'}. ${R.ot ? `날씨·공휴일·코치 사정은 ${R.wd}일 동안 답을 기다려요.` : '날씨·공휴일·코치 사정 규칙은 아직 켜지 않았어요.'} ${dayK(ymd(new Date(R.at)))}부터 사용 중이에요.${R.ot && mvReady() && ofNoAt && !ofOn ? '<br><b>회원 화면에서 답을 받으려면 서버 준비(supabase-member-off.sql)를 한 번 실행해 주세요. 그 전에는 코치님이 레슨 창에서 적으시면 돼요.</b>' : ''}` : '아직 켜지 않았어요. 켜기 전에는 지금까지와 똑같아요.'}</p><button class="btn w" data-act="ruleOpen">${R ? '규칙 고치기' : '기본값 보고 시작하기'}</button></div>`; };
+const ruleWant = () => !isBlank() && (RL.ruleOf(S) ? !RL.offOn(S) && !S.ruleNo2 : !S.ruleNo);
+const ruleBar = () => ruleWant() ? '<button class="btn w" style="margin:0 0 12px" data-act="ruleOpen">' + (RL.ruleOf(S) ? '날씨·공휴일 휴강 규칙 확인하기' : '새 휴강 규칙 확인하기') + '</button>' : '';
 async function rlCut(l) {
   if (!S.lessons.includes(l) || !L.needMk(S, l)) return; const m = mem(l.mid);
   if (await ask([`${labelOf(l)}님의 ${dayK(l.date)} 휴강을 1회 사용으로 처리해요.`, L.inCur(m, l) ? '남은 횟수에서 1회가 빠져요.' : '지난 회차의 휴강이라, 지금 회차의 남은 횟수에서 1회가 빠져요.'], { okLabel: '1회 차감', title: '횟수 차감' }) !== 'ok' || !S.lessons.includes(l) || !L.needMk(S, l)) return;
@@ -1219,6 +1263,10 @@ function openAddLesson(mid) {
 function msgText(kind, m, l) {
   const c = S.coach || '코치', nm = m?.name || '회원';
   const when = l ? `${md(l.date)}(${DAYS[wdOf(l.date)]}) ${l.time}` : '';
+  if (l?.of && ['rain', 'coach', 'hol'].includes(kind)) {
+    const x = RL.offDays(S, l, todayNow()), st = RL.offState(S, l, todayNow()), pre = L.openPrepays(S, m).length;
+    return `${nm}님, ${when} 레슨은 ${{ rain: '날씨 때문에 쉬어 가요.', coach: '제 쪽 사정으로 쉬게 됐어요. 죄송합니다.', hol: '공휴일이라 쉬어 가요.' }[kind]} 횟수는 줄지 않아요.${pre ? ' 결제하신 것은 그대로이고 일정만 한 번 뒤로 가요.' : x.p0 && x.p1 && x.p0 !== x.p1 && st !== 'want' ? ` 레슨이 한 번 뒤로 가서 다음 결제일이 ${md(x.p0)}에서 ${md(x.p1)}로 바뀌어요.` : ''}${st === 'wait' ? ` 따로 보강을 원하시면 ${dayK(l.of.by)}까지 알려 주세요!` : st === 'want' ? ' 보강 가능하신 날짜와 시간을 알려 주세요!' : ''}`;
+  }
   return {
     remind: `${nm}님, ${when} 레슨 잊지 마세요 🎾 (남은 ${m ? leftOf(m) : '-'}회)`,
     rain: `${nm}님, ${when} 레슨은 날씨로 휴강하고 보강으로 진행할게요. 편하신 날짜 알려주세요!`,
@@ -1285,7 +1333,7 @@ document.addEventListener('click', async e => {
     const last = m && HELD.includes(l.status) && L.inCur(m, l), wt = last && !rnAsk(m) && waitOf(m);
     if (last && rnAsk(m)) openRn([m.id]);         // 마지막 회차: 계속할지 묻는다
     if (st0 === 'ok' && !fixing && prev.status !== 'ok') jrAsk(l);
-    const html = `${esc(labelOf(l))} ${esc(st)}${wt ? ` · ${md(wt.until)}까지 재등록 대기` : ''}${res.renew ? ' · <b>새 등록분 시작(선결제)</b>' : ''}${n ? ' · ' + n + '회차' : ''}${leftPart}${HELD.includes(l.status) && lessonShare(l) && !T.packOf(S, l).some(x => x !== l && HELD.includes(x.status)) ? ` · 💰 +${won(lessonShare(l))}` : ''}${m?.pair?.n && l.date < m.pair.d && HELD.includes(prev.status) !== HELD.includes(l.status) ? ` · 나누기 전 레슨이라 ${esc(T.mates(S, m).map(x => x.name).join('·') || '함께 하는 분')}님 횟수는 그대로예요` : ''}`;
+    const html = `${esc(labelOf(l))} ${esc(st)}${wt ? ` · ${md(wt.until)}까지 재등록 대기` : ''}${res.renew ? ' · <b>새 등록분 시작(선결제)</b>' : ''}${n ? ' · ' + n + '회차' : ''}${leftPart}${HELD.includes(l.status) && lessonShare(l) && !T.packOf(S, l).some(x => x !== l && HELD.includes(x.status)) ? ` · 💰 +${won(lessonShare(l))}` : ''}${m?.pair?.n && l.date < m.pair.d && HELD.includes(prev.status) !== HELD.includes(l.status) ? ` · 나누기 전 레슨이라 ${esc(T.mates(S, m).map(x => x.name).join('·') || '함께 하는 분')}님 횟수는 그대로예요` : ''}${st0 === 'off' && l.of && prev.status !== 'off' ? ` · ${offDayTxt(l) || '일정이 한 번 뒤로 가요'}` : ''}`;
     return toast('', () => { L.undoProcess(S, l, res); jrNext = ''; jrSeen.delete(l.id); save(); render(); if (rnPop.includes(l.mid) || document.querySelector(`#sheet.open [data-act=jrSave][data-id="${CSS.escape(l.id)}"]`)) closeSheet(); }, html, `${labelOf(l)} ${md(l.date)} ${st} 취소 · 다시 ${BADGE[prev.status]?.[0] || prev.status}${res.renew ? ' · 새 등록분 시작도 취소' : ''}`);
   }
   if (d.gabs !== undefined) {
@@ -1344,7 +1392,7 @@ document.addEventListener('click', async e => {
       const ref = mk ? pendingMakeups().find(x => x.mid === m.id) : null;
       const l = { id: uid('l'), mid: m.id, date, time, dur, status: 'plan', kind: mk ? 'makeup' : 'extra' };
       if (ref && RL.lateMk(ref, date)) { if (!await askOver('day', labelOf(ref), ref.mr.by, true) || !S.lessons.includes(ref) || !L.needMk(S, ref)) return; RL.mark(ref, { by: ref.mr.by }, { x: 1 }); }
-      if (ref) { l.ref = ref.id; ref.mkId = l.id; }
+      if (ref) { l.ref = ref.id; ref.mkId = l.id; ofBook(ref); }
       S.lessons.push(l); save(); closeSheet(); curDate = date; render(); return toast(`${m.name} ${md(date)} ${time} 추가${ref ? ` · ${md(ref.date)}분 보강` : ''}`);
     }
     case 'makeMk': {
@@ -1357,16 +1405,21 @@ document.addEventListener('click', async e => {
       if ([lid, ...exs].some(x => !S.lessons.includes(x) || !L.needMk(S, x))) return;
       for (const x of exs) RL.mark(x, { by: x.mr.by }, { x: 1 });   // 모두 답한 뒤에 한꺼번에
       const nl = { id: uid('l'), mid: lid.mid, date, time, dur, status: 'plan', kind: 'makeup', ref: lid.id };
-      S.lessons.push(nl); lid.mkId = nl.id;
-      const also = all.filter(x => S.lessons.includes(x) && L.needMk(S, x)); for (const x of also) { const y = { id: uid('l'), mid: x.mid, date, time, dur, status: 'plan', kind: 'makeup', ref: x.id }; S.lessons.push(y); x.mkId = y.id; }
-      save(); closeSheet(); render(); return toast(`${also.length ? packName([lid, ...also]) + ' ' : ''}보강 ${md(date)} ${time} 잡았어요`);
+      S.lessons.push(nl); lid.mkId = nl.id; ofBook(lid);
+      const also = all.filter(x => S.lessons.includes(x) && L.needMk(S, x)); for (const x of also) { const y = { id: uid('l'), mid: x.mid, date, time, dur, status: 'plan', kind: 'makeup', ref: x.id }; S.lessons.push(y); x.mkId = y.id; ofBook(x); }
+      save(); closeSheet(); render(); return toast(`${also.length ? packName([lid, ...also]) + ' ' : ''}보강 ${md(date)} ${time} 잡았어요${lid.of && RL.payDay(S, mem(lid.mid), todayNow()) ? ` · 다음 결제일 ${md(RL.payDay(S, mem(lid.mid), todayNow()))}` : ''}`);
     }
     case 'ruleOpen': return openRule();
-    case 'ruleNo': S.ruleNo = true; save(); closeSheet(); render(); return toast('더보기 → 업장 정보에서 언제든 켤 수 있어요');
+    case 'ruleNo': if (RL.ruleOf(S)) S.ruleNo2 = true; else S.ruleNo = true; save(); closeSheet(); render(); return toast('더보기 → 업장 정보에서 언제든 켤 수 있어요');
     case 'ruleSave': {
-      const on = !!RL.ruleOf(S); for (const id of ['ruN', 'ruP', 'ruL']) if (!/^\d{1,2}$/.test($(id).value.trim())) { toast('숫자로 적어 주세요'); return $(id).focus(); }
-      RL.setRule(S, { mk: $('ruN').value, pre: $('ruP').value, last: $('ruL').value, gmk: $('ruG').value, txt: $('ruT').value, gtxt: $('ruGT').value }); delete S.ruleNo; mvDue = true;
+      const on = RL.offOn(S); for (const id of ['ruN', 'ruP', 'ruL', 'ruW']) if (!/^\d{1,2}$/.test($(id).value.trim())) { toast('숫자로 적어 주세요'); return $(id).focus(); }
+      RL.setRule(S, { mk: $('ruN').value, pre: $('ruP').value, last: $('ruL').value, wd: $('ruW').value, gmk: $('ruG').value, txt: $('ruT').value, gtxt: $('ruGT').value }); delete S.ruleNo; delete S.ruleNo2; mvDue = true;
       save(); closeSheet(); render(); return toast(on ? '휴강 규칙을 고쳤어요' : '휴강 규칙을 시작했어요. 지금 회원은 다음에 결제한 회차부터 적용돼요');
+    }
+    case 'ofW': {
+      if (!lid?.of || lid.status !== 'off') return; if (L.mkOf(S, lid)) return toast('이미 보강을 잡았어요');
+      const old = lid.of; RL.setWant(lid, d.w === 'y' ? 'y' : 'n', 'c'); save(); render(); offFill(); const st = RL.offState(S, lid, todayNow());
+      return toast(`${labelOf(lid)} ${d.w === 'y' ? '보강 원해요' : '미뤄도 돼요'}로 적었어요${st === 'want' ? '. 보강 날짜를 정해 주세요' : ''}`, () => { if (!S.lessons.includes(lid) || lid.status !== 'off') return false; lid.of = { ...old, wt: Date.now() }; save(); render(); offFill(); }, null, '답을 되돌렸어요');
     }
     case 'rlCut': return lid && rlCut(lid);
     case 'mvFree': {                                  // 회원 사정 시간 변경을 잘못 고른 것
@@ -1717,7 +1770,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v38';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v39';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1849,7 +1902,7 @@ function setUser(u) {
     switchAccount(user?.id || null);
     pulledOK = false; blocked = null; conflict = null; acctCtx = null; fails = 0; lastPull = 0; srvData = null; lastSv = null; guestAsked = false; clearTimeout(pushT);
     mvSrc = null; mvLinks = null; mvErr = ''; mvDue = true; mvNoAt = 0; mvAt = 0; mvBusy = false; gOn = null;
-    reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear(); rlOn = false; rlNoAt = 0;
+    reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear(); rlOn = false; rlNoAt = 0; ofOn = false; ofAt = 0; ofNoAt = 0; ofGen++;
     cmts = []; cmtOn = false; cmtAt = 0; cmtNoAt = 0; cmtGen++; cmtDraft.clear(); cmtNew.clear(); cmtSent.clear();
     anss = []; ansOn = false; ansAt = 0; ansNoAt = 0; ansGen++;
     rens = []; renOn = false; renAt = 0; renNoAt = 0; renGen++; renShown = '';
@@ -2025,7 +2078,7 @@ async function cloudPull(force) {
     if (error) throw error;
     pulledOK = true;
     await handleRow(row, ep);
-    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad(), ansLoad(), renLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
+    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad(), ansLoad(), renLoad(), offLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
     return EP.ok(ep);
   })();
   pulling = me;
@@ -2739,14 +2792,14 @@ function attHtml(m) {
   return `<h2>출석 현황</h2><div class="g3"><div class="calc">이번 달<b>${A.month}회</b></div><div class="calc">연속 출석<b>${A.streak}주</b></div><div class="calc">누적<b>${A.hours % 1 ? A.hours.toFixed(1) : A.hours}시간</b></div></div>
   <div class="bars" style="margin-top:10px">${A.weeks.map((w, i) => `<div class="bc ${i === 7 ? 'now' : ''}"><i style="height:${Math.round(w.n / mx * 100)}%"></i><span>${i === 7 ? '이번주' : md(w.s)}</span><small>${w.n || ''}</small></div>`).join('')}</div>`;
 }
-const pvPay = V => V.pay ? `<div class="card"><div class="kv"><span>다음 결제</span><b>${V.pay.done ? '결제 완료' : [V.pay.d ? dayK(V.pay.d) : '날짜 미정', V.pay.amt ? won(V.pay.amt) : ''].filter(Boolean).join(' · ')}</b></div>${V.rl ? `<div class="kv"><span>개인 사정 보강</span><b>${rlTxt(V.rl).slice(3)}</b></div>` : ''}</div>` : '';
+const pvPay = V => V.pay ? `<div class="card"><div class="kv"><span>다음 결제</span><b>${V.pay.done ? '결제 완료' : [V.pay.d ? dayK(V.pay.d) : '날짜 미정', V.pay.amt ? won(V.pay.amt) : ''].filter(Boolean).join(' · ')}</b></div>${V.rl ? `<div class="kv"><span>개인 사정 보강</span><b>${rlTxt(V.rl).slice(3)}</b></div>` : ''}${(V.off || []).map(x => `<div class="kv"><span>${md(x.d)} 휴강</span><b>${{ wait: `${md(x.by)}까지 답 받는 중`, want: '보강 날짜 정하는 중', no: '한 번 뒤로', mk: `${md(x.mt?.d || x.d)} 보강` }[x.st]}</b></div>`).join('')}</div>` : '';
 function openMemberView(id) {                      // 회원에게 실제로 보내는 내용(buildView)만으로 그린다
   const m = mvWho(id); if (!m) return; if (m.gp) return openGView(m);
-  const V = MV.buildView(S, m, { notesFrom: mvLinkOf(id)?.notesFrom || TODAY, today: TODAY, rl: true }), P = { ok: '진행', noshow: '노쇼(차감)', miss: '회원 휴강', off: '휴강' };
+  const V = MV.buildView(S, m, { notesFrom: mvLinkOf(id)?.notesFrom || TODAY, today: TODAY, rl: true, of: true }), P = { ok: '진행', noshow: '노쇼(차감)', miss: '회원 휴강', off: '휴강' };
   if (!V) return openSheet(`${m.name}님 화면 미리보기`, '<div class="empty">종료한 회원에게는 화면이 보이지 않아요.</div>');
   const li = (l, x) => `<div class="li m" style="cursor:default;grid-template-columns:58px 1fr"><span class="t">${md(l.d)}</span><span class="nm">${DAYS[wdOf(l.d)]}요일 ${esc(l.t)}${x ? `<small>${x}</small>` : ''}</span></div>`;
   const n = V.notes[0], nv = n?.c ? clipBtn(n.c) : '';
-  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님 화면에 나오는 내용이에요. 결제 금액·연락처·메모는 보이지 않아요.</p>
+  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">회원님 화면에 나오는 내용이에요. ${V.pay ? '' : '결제 금액·'}연락처·메모는 보이지 않아요.</p>
   <div class="hero"><div class="k">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</div><div class="hi"><b style="font-size:20px">남은 레슨</b><div class="lf"><b style="font-size:52px;line-height:1">${V.left}회</b></div></div>${dotsHtml(m)}<div class="k">${V.total ? `${V.total}회 중 ${V.done}회를 마쳤어요` : ''}</div></div>
   <div class="card" style="margin-top:12px"><h2>레슨 노트 ${n ? `<small>${md(n.d)}</small>` : ''}</h2><p style="margin:0;overflow-wrap:anywhere">${n ? esc(n.t || (n.v ? '영상 링크' : '레슨 영상')) : '아직 보이는 노트가 없어요'}</p>${nv}</div>
   ${pvPay(V)}<h2>다가오는 레슨</h2>${V.next.length ? `<div class="list">${V.next.map(l => li(l, l.mf ? `${md(l.mf)}분 보강` : l.mk ? '보강' : '')).join('')}</div>` : '<div class="empty">예정된 레슨이 없어요.</div>'}
@@ -2757,7 +2810,7 @@ function openGView(m) {                            // 그룹 반원 화면 미�
   const V = MV.buildGView(S, m.gp.g, m.gp.p, { today: TODAY, rl: true }), P = { ok: '참석', abs: '결석', off: '휴강' }, back = { act: 'gpBack', id: m.id };
   if (!V) return openSheet(`${m.name}님 화면 미리보기`, '<div class="empty">반에서 뺀 반원에게는 화면이 보이지 않아요.</div>', back);
   const li = (l, x) => `<div class="li m" style="cursor:default;grid-template-columns:58px 1fr"><span class="t">${md(l.d)}</span><span class="nm">${DAYS[wdOf(l.d)]}요일 ${esc(l.t)}${x ? `<small>${x}</small>` : ''}</span></div>`;
-  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">반원님 화면에 나오는 내용이에요. 결제 금액·연락처·다른 반원 이름은 보이지 않아요.</p>
+  openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">반원님 화면에 나오는 내용이에요. ${V.pay ? '' : '결제 금액·'}연락처·다른 반원 이름은 보이지 않아요.</p>
   <div class="hero"><div class="k">${[V.grp, V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</div><div class="hi"><b style="font-size:20px">남은 레슨</b><div class="lf"><b style="font-size:52px;line-height:1">${V.left}회</b></div></div></div>
   ${pvPay(V)}<h2>다가오는 수업</h2>${V.next.length ? `<div class="list">${V.next.map(l => li(l, l.mk ? '보강' : l.abs ? (l.cut ? '불참 · 1회 차감' : '결석 예정') : '')).join('')}</div>` : '<div class="empty">예정된 수업이 없어요.</div>'}
   <h2>지난 수업</h2>${V.past.length ? `<div class="list">${V.past.map(l => li(l, P[l.st] + (l.mk ? ' · 보강' : ''))).join('')}</div>` : '<div class="empty">아직 지난 수업이 없어요.</div>'}`, back);
@@ -2774,7 +2827,7 @@ const mvReady = () => !!(sb && user) && acc().mode !== 'basic';
 async function mvPush() {
   if (!mvReady() || !mvSrc || Date.now() - mvNoAt < 600000) return null;
   const ep = EP.take(), src = mvSrc; mvDue = false;
-  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn, ansOn, renOn && !!src.data.rnMv, rlOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
+  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn, ansOn, renOn && !!src.data.rnMv, rlOn, ofOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
   catch (e) { if (!EP.ok(ep)) return null; mvDue = true; if (e.code === 'NO_SQL') mvNoAt = Date.now(); else console.info('member view push failed', e.code || ''); return null; }
 }
 // ---------- 레슨 변경 신청 (docs/spec/member-request-handoff.md) ----------
@@ -2900,7 +2953,7 @@ function reqApply(r, pick, mode, late) {                       // 기다리는 �
     save(); render();
   }, null, `${name} 시간 변경 취소. ${tell}`);
 }
-setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); if (ansOn) ansLoad(); if (renOn) renLoad(); }, 120000);
+setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); if (ansOn) ansLoad(); if (renOn) renLoad(); if (ofOn) offLoad(); }, 120000);
 async function mvLoad(force) {
   if (!mvReady() || (!force && mvLinks && Date.now() - mvAt < 2000)) return;
   const ep = EP.take();

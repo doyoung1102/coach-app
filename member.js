@@ -21,6 +21,7 @@ let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
 let cms = null, cw = null;                         // cms: 노트 댓글(null이면 댓글 기능 없음), cw: 댓글 쓰는 중 { k, id }
 let ans = null, ansGen = 0, ansBusy = '', ansErr = {};   // ans: 공휴일 답(null이면 아직 못 받음), ansBusy: 답을 보내는 중인 레슨 id
 let ren, renGen = 0, renBusy = '', renErr = '';     // ren: 재등록 답 { s, ans }(undefined면 아직 못 받음, null이면 답 안 함), renBusy: 보내는 중인 답
+let offs = null, offGen = 0, offBusy = '', offErr = {};   // offs: 휴강 답(null이면 아직 못 받음), offBusy: 답을 보내는 중인 레슨 id
 let pwOn = false, pwSeq = -1, pwSent = '';           // pwOn: 서버에 비밀번호 바꾸기가 준비됨, pwSent: 보냈는데 응답을 못 받은 새 번호
 let manner = null;                                // 초보 매너 Q&A 문구(manner.js). 못 불러오면 null
 let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind, sure: 규정 확인 창이 열림 }, msg: 한 번 보일 안내
@@ -37,6 +38,7 @@ const wd = d => DAYS[new Date(d + 'T00:00:00Z').getUTCDay()];
 const long = d => `${+d.slice(5, 7)}월 ${+d.slice(8, 10)}일 ${wd(d)}요일`;
 const short = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)} (${wd(d)})`;
 const md = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`, isD = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+const mdK = d => `${+d.slice(5, 7)}월 ${+d.slice(8, 10)}일`;
 const today = () => kst(Date.now()).slice(0, 10);
 const plus = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const ended = l => Date.parse(`${l.d}T${l.t}:00+09:00`) + (l.dur || 30) * 60e3 <= Date.now();
@@ -151,6 +153,46 @@ async function holSend(b) {
   else if (ans) ansErr[id] = st === 'net' ? '연결하지 못했어요. 다시 눌러 주세요.' : st === 'late' ? '오늘 레슨은 코치님께 직접 연락해 주세요.' : st === 'gone' ? '그사이 코치님이 확정했거나 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.' : '답을 남기지 못했어요. 다시 눌러 주세요.';
   holFill();
   if (st === 'gone' && tab === 'home') { msg = '그사이 코치님이 확정했거나 일정이 바뀌었어요. 지금 일정을 확인해 주세요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }   // 새 일정을 받으면 맨 위에 안내가 보이고, 못 받으면 카드의 안내가 남는다
+}
+// ---------- 날씨·공휴일·코치 사정 휴강의 답 (docs/spec/off.md) ----------
+// 답만으로는 일정·횟수·결제가 바뀌지 않는다. view.off가 없으면(코치가 켜기 전) 아무것도 나오지 않는다
+const OFFW = { y: '보강을 원해요', n: '미뤄도 괜찮아요' };
+const offAll = () => (Array.isArray(view?.off) ? view.off : []).filter(o => isD(o.d)).sort((a, b) => a.d + a.t < b.d + b.t ? 1 : -1);
+const offOpen = o => !!o.ask && o.st !== 'mk' && isD(o.by) && o.by >= today();
+const offW = o => { if (!o.ask) return o.w || ''; const a = (offs || []).find(x => x.lid === o.id && x.d === o.d); return a && !(+o.wt >= Date.parse(a.at)) ? a.w : o.w || ''; };   // 답을 받는 중일 때만 서버의 내 답을 보고, 코치님이 대신 적은 답과 견줘 나중 것을 쓴다
+// 지금 보여 줄 상태. 내 답이 코치 앱에 아직 안 닿았으면 내 답을 따르고, 답 없이 기한이 지났으면 연기로 본다
+const offSt = o => o.st === 'mk' ? 'mk' : offW(o) !== (o.w || '') ? (offW(o) === 'y' ? 'want' : 'no') : o.st !== 'wait' ? o.st : !offOpen(o) ? 'no' : offW(o) === 'y' ? 'want' : offW(o) === 'n' ? 'no' : 'wait';
+function offHtml(o) {
+  const st = offSt(o), w = offW(o), open = offOpen(o), mv = (n, a, b) => isD(a) && isD(b) && a !== b ? `<div><dt>${n}</dt><dd>${mdK(a)} → ${mdK(b)}</dd></div>` : '';
+  const rows = (o.pre ? '' : mv('다음 결제일', o.p0, o.p1)) + mv('마지막 레슨', o.e0, o.e1), late = `${rows ? `<dl>${rows}</dl>` : ''}${o.pre ? '<p>결제는 그대로이고 일정만 뒤로 가요.</p>' : ''}`;
+  const tm = o.tm ? '<p>함께 하시는 분이 모두 원하실 때 보강해요.</p>' : '';
+  const body = st === 'mk' ? `<p>보강이 잡혔어요.</p><div class="big">${isD(o.mt?.d) ? `${long(o.mt.d)} ${esc(o.mt.t)}` : ''}</div><p>${o.nx ? '지난 회차에 쉰 레슨이라 이번 회차의 1회로 진행해요.' : '횟수는 줄지 않고 결제일은 그대로예요.'}</p>`
+    : st === 'want' ? open ? `<p role="status">보강을 원한다고 알렸어요. 날짜는 코치님이 정해서 알려 드려요.</p>${tm}` : '<p role="status">보강하기로 했어요. 날짜는 코치님이 정해서 알려 드려요.</p>'
+    : st === 'no' ? `<p role="status">${w === 'n' ? '뒤로 미루기로 했어요.' : '이번에는 뒤로 미루게 됐어요.'} 횟수는 줄지 않아요.</p>${late}`
+    : `<p>횟수는 줄지 않아요.${rows ? ' 보강하지 않으면 이렇게 미뤄져요.' : o.pre ? '' : ' 보강하지 않으면 일정이 한 번 뒤로 가요.'}</p>${late}${tm}`;
+  const bt = v => `<button class="btn pick w" data-act="off" data-id="${esc(o.id)}" data-v="${v}" aria-pressed="${w === v}" ${offBusy ? 'disabled' : ''}>${w === v ? '✓ ' : ''}${OFFW[v]}</button>`;
+  const ask = !open ? '' : !offs ? '<p>고르신 답을 불러오지 못했어요. 잠시 뒤 화면을 다시 열어 주세요.</p>'
+    : `${bt('y')}${bt('n')}<p class="k">${w ? `${mdK(o.by)}까지 바꿀 수 있어요.` : `${mdK(o.by)}까지 답이 없으면 뒤로 미뤄요.`}</p><div class="err" role="alert">${offErr[o.id] || ''}</div>`;
+  return `<b>${mdK(o.d)} 레슨을 ${o.d < today() ? '쉬었어요' : '쉬어요'}</b>${body}${ask}`;
+}
+const offCards = top => offAll().filter(o => (offOpen(o) && offSt(o) === 'wait') === top).map(o => `<div class="card hol offc" data-off="${esc(o.id)}">${offHtml(o)}</div>`).join('');   // 답을 기다리는 것만 맨 위에
+function offFill() { for (const el of app.querySelectorAll('[data-off]')) { const o = offAll().find(x => x.id === el.dataset.off); if (o) el.innerHTML = offHtml(o); } }   // 카드만 다시 그린다 (누른 자리가 움직이지 않게)
+async function loadOffs() {
+  const n = seq, g = offGen, key = store.get(token); if (!key || !offAll().length) { offs = null; return; }
+  try { const r = await rpc('mv_off_get', { p_key: key }); if (n === seq && g === offGen) { offs = Array.isArray(r) ? r : null; offErr = {}; } } catch (e) { }   // 그사이 답을 골랐으면 늦게 온 목록은 버린다
+}
+async function offSend(b) {
+  const id = b.dataset.id, v = b.dataset.v, o = offAll().find(x => x.id === id), n = seq; if (!o || offBusy || !offs || offW(o) === v) return;
+  offBusy = id; offErr = {}; offGen++; offFill(); let st = 'net';
+  try { st = (await rpc('mv_off_set', { p_key: store.get(token), p_lid: id, p_w: v }))?.st; } catch (e) { }
+  if (n !== seq) return; offGen++;
+  if (st === 'net' || st === 'ok') { await loadOffs(); if (n !== seq) return; if (offW(o) === v) st = 'ok'; }   // 시각은 서버 것을 쓴다. 응답만 못 받고 저장은 된 경우도 여기서 안다
+  offBusy = '';
+  if (st === 'bad') return boot();
+  if (st === 'ok') { if (offW(o) !== v) offs = [...(offs || []).filter(a => a.lid !== id), { lid: id, d: o.d, w: v, at: new Date(Math.max(Date.now(), (+o.wt || 0) + 1)).toISOString() }]; }   // 저장은 됐는데 다시 읽기만 못 한 경우
+  else offErr[id] = st === 'net' ? '연결하지 못했어요. 다시 눌러 주세요.' : st === 'late' ? '답할 수 있는 날이 지났어요. 코치님께 직접 연락해 주세요.' : st === 'gone' ? '그사이 코치님이 보강을 잡았거나 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.' : '답을 남기지 못했어요. 다시 눌러 주세요.';
+  offFill();
+  if (st === 'gone' && tab === 'home') { msg = '그사이 코치님이 보강을 잡았거나 일정이 바뀌었어요. 지금 일정을 확인해 주세요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }
 }
 // ---------- 재등록 의사 (docs/spec/stage3b.md) ----------
 // 답만으로는 일정·횟수·결제가 바뀌지 않는다. 코치가 확정하면 rn.a가 'ok'가 된다 (무엇으로 확정했는지는 오지 않는다)
@@ -368,9 +410,9 @@ function draw() {
   const H = {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.grp, V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${V.grp ? total ? `최근 등록 ${total}회` : '' : total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
-      ${next.filter(isAsk).map(holCard).join('')}${rnCard()}
+      ${offCards(true)}${next.filter(isAsk).map(holCard).join('')}${rnCard()}
       <div class="card"><div class="k">${V.grp ? '다음 수업' : '다음 레슨'}</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${mkSay(next[0])}${holSay(next[0])}` : V.grp ? '예정된 수업이 없어요' : '예정된 레슨이 없어요'}</div>${next[0] ? next[0].abs ? `<p>${next[0].cut ? '불참으로 적혀 있어요. 1회 차감돼요.' : '결석으로 적혀 있어요.'}</p>` : reqBtn(next[0], true) : ''}</div>
-      ${payCard()}${cmHome()}${instCard()}
+      ${offCards(false)}${payCard()}${cmHome()}${instCard()}
       ${rq.length ? `<h2>${V.grp ? '불참 신청' : '변경 신청'}</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
       ${past.length ? `<h2>최근 ${V.grp ? '수업' : '레슨'}</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}<div id="mn">${mnBtn()}</div>${foot}
@@ -389,12 +431,12 @@ function draw() {
 // ---------- 흐름 ----------
 async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns(), loadRen(), loadPw()]); if (n === seq && view && !form && !cw) draw(); return; }
+  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns(), loadOffs(), loadRen(), loadPw()]); if (n === seq && view && !form && !cw) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
-  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; ren = undefined; renGen++; renBusy = ''; renErr = ''; form = null; cw = null; msg = ''; pwSent = ''; tab = 'home';
+  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; offs = null; offGen++; offBusy = ''; offErr = {}; ren = undefined; renGen++; renBusy = ''; renErr = ''; form = null; cw = null; msg = ''; pwSent = ''; tab = 'home';
   if (!token) return G.none();
   if (!location.hash) history.replaceState(null, '', '#' + token);   // 아이폰 홈 화면과 '다른 브라우저로 열기'는 이 주소를 그대로 쓴다
   try {
@@ -443,6 +485,7 @@ document.addEventListener('click', async e => {
   else if (b.dataset.act === 'cmClose') { const k = cw?.k; cw = null; if (k) cmFill(k); }
   else if (b.dataset.act === 'cmDel') cmDel(b);
   else if (b.dataset.act === 'hol') holSend(b);
+  else if (b.dataset.act === 'off') offSend(b);
   else if (b.dataset.act === 'rn') rnSend(b);
   else if (b.dataset.act === 'instGo') instGo();
   else if (b.dataset.act === 'instOut') location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);

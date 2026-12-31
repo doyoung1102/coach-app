@@ -186,7 +186,7 @@ export function applyStatus(S, l, st, why, opts = {}) {
   if (nextWhy) l.why = nextWhy; else delete l.why;
   if (HELD.includes(st) && l.ref) { const o = S.lessons.find(x => x.id === l.ref); if (o) o.mkId = l.id; }
   if (st === 'plan') delete l.at; else l.at = now;
-  if (st !== 'miss') dropMr(l);
+  if (st !== 'miss') dropMr(l); if (st !== 'off') delete l.of;
   if (!HELD.includes(st)) delete l.chg;
   if (st !== 'ok') delete l.here;
   logSt(S, l, from, fw, st, l.why, opts.via, now, l0); gmLog(S, l, gm, now, opts.via);
@@ -198,7 +198,7 @@ export function cutMiss(S, l, opts = {}) {
   const m = memOf(S, l.mid); if (!m || HELD.includes(l.status)) return null;
   const prev = { ...l }, now = opts.now ?? Date.now(), l0 = leftRaw(S, m), from = l.status, fw = l.why;
   if (!inCur(m, l) && m.since) { l.chg = m.since; delete l.pre; }
-  l.num = seqNum(S, m, l); l.status = 'noshow'; l.why = '회원'; l.at = now; dropMr(l);
+  l.num = seqNum(S, m, l); l.status = 'noshow'; l.why = '회원'; l.at = now; dropMr(l); delete l.of;
   logSt(S, l, from, fw, 'noshow', l.why, opts.via, now, l0);
   return prev;
 }
