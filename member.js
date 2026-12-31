@@ -7,6 +7,7 @@ const CFG = window.APP_CONFIG || {};
 const app = document.getElementById('app'), nav = document.getElementById('nav');
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const ST = { ok: '진행', noshow: '노쇼(차감)', miss: '회원 휴강', off: '휴강' };
+const GST = { ok: '참석', abs: '결석', off: '휴강' };   // 그룹 반원 (view.grp가 있으면 반원의 화면)
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const KEYS = 'memberView';                        // { 링크 값: 열쇠 } 한 폰에서 두 사람(가족) 것을 볼 수 있게
 const LAST = 'memberView:last';
@@ -75,7 +76,8 @@ function clipShow(b) {
   v.onerror = () => { box.innerHTML = '<p>영상을 불러오지 못했어요. 이미 지워졌을 수 있어요.</p>'; };
   box.replaceChildren(v, s); v.play().catch(() => { });
 }
-const pastRow = l => row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}${['miss', 'off'].includes(l.st) && isD(l.mt?.d) ? `<small> → ${md(l.mt.d)} ${esc(l.mt.t)} 보강</small>` : ''}</span>`);
+const gRow = l => row(l, `<span class="${Object.hasOwn(GST, l.st) ? l.st : ''}">${GST[l.st] || ''}</span>`), absSay = l => l.abs ? '<span class="st">결석 예정</span>' : '';
+const pastRow = l => view.grp ? gRow(l) : row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}${['miss', 'off'].includes(l.st) && isD(l.mt?.d) ? `<small> → ${md(l.mt.d)} ${esc(l.mt.t)} 보강</small>` : ''}</span>`);
 // ---------- 노트 댓글 ----------
 const canCm = n => !!(cms && view.cmt && n.k), cmsOf = k => cms.filter(c => c.k === k);
 const cAt = x => { const a = kst(Date.parse(x)); return `${+a.slice(5, 7)}/${+a.slice(8, 10)} ${a.slice(11, 16)}`; };
@@ -315,25 +317,26 @@ function draw() {
   const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = (V.notes || []).filter(hasNote);
   const total = +V.total || 0, left = +V.left || 0, a = viewAt ? kst(Date.parse(viewAt)) : '';
   const rq = (view.req && reqs || []).filter(r => r.st === 'wait' || (r.st !== 'cancel' && r.d >= plus(today(), -7))).slice(0, 5);
-  const dots = total > 0 && total <= 40 ? `<div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</div>` : '';
+  const dots = total > 0 && total <= 40 && (!V.grp || left <= total) ? `<div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</div>` : '';
   const foot = `<p class="foot">${a ? `${+a.slice(5, 7)}월 ${+a.slice(8, 10)}일 ${a.slice(11, 16)} 기준` : ''}</p>`;
   const H = {
-    home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
-      <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
+    home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.grp, V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
+      <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${V.grp ? total ? `최근 등록 ${total}회` : '' : total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
       ${next.filter(isAsk).map(holCard).join('')}${rnCard()}
-      <div class="card"><div class="k">다음 레슨</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${mkSay(next[0])}${holSay(next[0])}` : '예정된 레슨이 없어요'}</div>${next[0] ? reqBtn(next[0], true) : ''}</div>
+      <div class="card"><div class="k">${V.grp ? '다음 수업' : '다음 레슨'}</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${mkSay(next[0])}${holSay(next[0])}` : V.grp ? '예정된 수업이 없어요' : '예정된 레슨이 없어요'}</div>${next[0] ? next[0].abs ? '<p>결석으로 적혀 있어요.</p>' : reqBtn(next[0], true) : ''}</div>
       ${cmHome()}${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
-      ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}<div id="mn">${mnBtn()}</div>${foot}
+      ${past.length ? `<h2>최근 ${V.grp ? '수업' : '레슨'}</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}<div id="mn">${mnBtn()}</div>${foot}
       ${instOff() && instCan() ? '<button class="txt" data-act="instOpen">바탕화면에 추가</button>' : ''}${pwOn ? '<button class="txt" data-tab="pw">비밀번호 바꾸기</button>' : ''}<button class="txt" data-act="out">이 기기에서 나가기</button>`,
-    log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l, reqBtn(l))).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
-      <h2>이번 등록분</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : '<div class="empty">아직 지난 레슨이 없어요</div>'}${foot}`,
+    log: () => `<h1>레슨 기록</h1><h2>다가오는 ${V.grp ? '수업' : '레슨'}</h2>${next.length ? `<ul class="list">${next.map(l => row(l, absSay(l) || reqBtn(l))).join('')}</ul>` : `<div class="empty">예정된 ${V.grp ? '수업' : '레슨'}이 없어요</div>`}
+      <h2>${V.grp ? '지난 수업' : '이번 등록분'}</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : `<div class="empty">아직 지난 ${V.grp ? '수업' : '레슨'}이 없어요</div>`}${foot}`,
     note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${[...notes.filter(n => n.pin), ...notes.filter(n => !n.pin)].map((n, i, a) => noteCard(n, canCm(n) && a.findIndex(x => x.k === n.k) === i ? cmBox(n.k) : '')).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
     pw: pwHtml, qa: qaHtml,
   };
   app.className = 'in'; nav.hidden = false;
   app.innerHTML = H[tab](); msg = ''; if (tab === 'note') cmSeen();
+  nav.querySelector('[data-tab=note]').hidden = !!V.grp;   // 반원에게는 노트가 없다
   for (const b of nav.querySelectorAll('button')) b.dataset.tab === (tab === 'pw' || tab === 'qa' ? 'home' : tab) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
 }
 

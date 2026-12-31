@@ -123,3 +123,45 @@ test('보강 날짜: 휴강한 날과 보강하는 날을 서로 보내고, 옮�
   s.lessons = s.lessons.filter(x => x.id !== 'l6'); assert.ok(!('mt' in out()));
   assert.ok(v().past.concat(v().next).filter(x => !x.mk && x.st !== 'miss' && x.st !== 'off').every(x => !('mf' in x) && !('mt' in x)));
 });
+
+// ---------- 그룹 반원 (docs/spec/update2.md 1단계) ----------
+import fs from 'node:fs';
+import { gMid, findWho, buildGView, groupReady } from '../member-share.js';
+const GS = () => ({ ...S(), groups: [{ id: 'g1', name: '토요반', day: 6, time: '10:00', people: [
+  { name: '옛반원', total: 4, base: 0, since: '2026-12-01', abs: ['2026-12-12'], mk: [], phone: '010-9999-8888', memo: '반원비밀' },
+  { id: 'px', name: '새반원', total: 0, base: 0, since: '2026-12-10', abs: ['2026-12-26'], mk: [], outs: [['2026-12-18', '2026-12-20']] }] }, { id: 'g2', name: '없앤반', end: '2026-12-01', people: [{ id: 'py', name: '와이' }] }],
+  payments: [{ id: 'q1', gid: 'g1', pid: 'px', date: '2026-12-10', c: 8, amt: 765432 }, { id: 'q2', gid: 'g1', pid: 'px', date: '2026-12-15', c: 4, amt: 1, un: true }],
+  lessons: [...S().lessons, ...[['2026-12-05', 'ok'], ['2026-12-12', 'ok'], ['2026-12-19', 'ok'], ['2026-12-20', 'off'], ['2026-12-26', 'plan'], ['2027-01-02', 'plan'], ['2026-12-01', 'plan']].map(([date, status], i) => ({ id: 'gl' + i, gid: 'g1', date, time: '10:00', dur: 50, status, why: status === 'off' ? '비밀사유' : undefined })),
+    { id: 'gm1', gid: 'g1', date: '2026-12-22', time: '20:00', status: 'ok', who: ['i0', 'px'], here: ['i0'] }, { id: 'gm2', gid: 'g1', date: '2026-12-28', time: '20:00', status: 'plan', who: ['px'] }] });
+test('반원: mid 모양과 찾기', () => {
+  const s = GS(), g = s.groups[0]; assert.deepEqual(g.people.map(p => gMid(g, p)), ['g:g1:i0', 'g:g1:px']);
+  assert.deepEqual(findWho(s, 'g:g1:px'), { g, p: g.people[1] }); assert.deepEqual(findWho(s, 'm1'), { m: s.members[0] }); assert.equal(findWho(s, 'g:g2:py').p.name, '와이');
+  for (const x of ['g:g1:i1', 'g:g1:', 'g:zz:px', 'zz', '', null, undefined]) assert.equal(findWho(s, x), null, String(x));
+});
+test('반원: 남은 횟수는 코치 앱과 같고, 참석·결석·휴강·보강이 그 사람 것만', () => {
+  const s = GS(), g = s.groups[0], [a, b] = g.people, A = buildGView(s, g, a, opt), B = buildGView(s, g, b, opt);
+  assert.equal(A.left, L.gLeft(s, g, a)); assert.equal(B.left, L.gLeft(s, g, b)); assert.deepEqual([A.total, A.left, B.total, B.left], [4, 1, 4, 11]); assert.equal(A.grp, '토요반');
+  assert.deepEqual(A.past.map(l => [l.d, l.st, l.mk]), [['2026-12-22', 'ok', true], ['2026-12-20', 'off', false], ['2026-12-19', 'ok', false], ['2026-12-12', 'abs', false], ['2026-12-05', 'ok', false]]);
+  assert.deepEqual(B.past.map(l => [l.d, l.st, l.mk]), [['2026-12-22', 'abs', true], ['2026-12-20', 'off', false], ['2026-12-12', 'ok', false]]);   // 시작 전 수업과 빠져 있던 날은 없음
+  assert.deepEqual(A.next.map(l => [l.d, l.mk, !!l.abs]), [['2026-12-26', false, false], ['2027-01-02', false, false]]); assert.deepEqual(B.next.map(l => [l.d, l.mk, !!l.abs]), [['2026-12-26', false, true], ['2026-12-28', true, false], ['2027-01-02', false, false]]);
+  a.base = 30; assert.equal(buildGView(s, g, a, opt).left, 0);
+});
+test('반원: 다른 반원·연락처·금액·사유를 보내지 않고, 뺀 반원과 없앤 반은 null', () => {
+  const s = GS(), g = s.groups[0], v = buildGView(s, g, g.people[0], opt), j = JSON.stringify(v); for (const bad of ['새반원', '010-', '비밀', '765432', 'px', 'g1', 'gl0']) assert.ok(!j.includes(bad), bad);
+  assert.deepEqual(Object.keys(v).sort(), ['coach', 'done', 'grp', 'left', 'name', 'next', 'notes', 'past', 'place', 'total', 'v']);
+  g.people[0].out = true; assert.equal(buildGView(s, g, g.people[0], opt), null); assert.equal(buildGView(s, s.groups[1], s.groups[1].people[0], opt), null);
+});
+test('올릴 내용: 회원과 반원을 함께, 한 명이 오류여도 나머지는 그대로', () => {
+  const s = GS(), links = ['m1', 'g:g1:px', 'g:g2:py', 'g:g1:i0', '없음'].map(mid => ({ mid, notesFrom: '2026-12-01' })), all = buildItems(s, links, opt.today, true, true, true, true);
+  assert.deepEqual(all.map(x => [x.mid, !!x.data]), [['m1', true], ['g:g1:px', true], ['g:g2:py', false], ['g:g1:i0', true]]); for (const k of ['req', 'hol', 'rn', 'cmt']) assert.ok(!(k in all[1].data));
+  s.members[0].notes = [{ d: '2026-12-20', t: '가'.repeat(100001) }]; assert.deepEqual(buildItems(s, links, opt.today).map(x => x.mid), ['g:g1:px', 'g:g2:py', 'g:g1:i0']);
+  s.members[0].notes = 5; s.groups[0].people[0].outs = 7; assert.deepEqual(buildItems(s, links, opt.today).map(x => x.mid), ['g:g1:px', 'g:g2:py']);
+  delete s.groups; assert.deepEqual(buildItems({ ...S() , groups: undefined }, links, opt.today).map(x => x.mid), ['m1']);
+});
+test('반원 준비 확인: SQL 전이면 false, 연결 오류면 던짐', async () => {
+  assert.equal(await groupReady({ rpc: async () => ({ data: true }) }), true); assert.equal(await groupReady({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), false); await assert.rejects(groupReady({ rpc: async () => ({ error: { code: '' } }) }));
+});
+test('supabase-member.sql과 supabase-member-group.sql의 같은 함수가 똑같음', () => {
+  const f = n => fs.readFileSync(new URL('../' + n, import.meta.url), 'utf8').replace(/\r\n/g, '\n'), a = f('supabase-member.sql'), b = f('supabase-member-group.sql'), fn = (s, n) => s.match(new RegExp(`create or replace function public\\.${n}\\([\\s\\S]*?\\$\\$;\\n`))?.[0];
+  for (const n of ['mv_mids', 'mv_link', 'mv_group_ready', 'mv_push']) { assert.ok(fn(a, n), n); assert.equal(fn(a, n), fn(b, n), n); }
+});

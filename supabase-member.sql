@@ -43,6 +43,17 @@ language sql immutable set search_path = pg_catalog as $$
   select case when p_data is null then jsonb_build_object('st', 'off')
               else jsonb_build_object('st', 'ok', 'data', p_data, 'at', p_at) end $$;
 
+-- 코치 데이터에 지금 있는 사람들의 mid. 회원은 회원 id, 그룹 반원은 'g:<반 id>:<반원 id>' (id가 없는 옛 반원은 반 안의 순서 'i0', 'i1' …)
+-- 코치 앱의 gMid(member-share.js)와 같은 모양이어야 한다
+create or replace function public.mv_mids(d jsonb) returns setof text
+language sql immutable set search_path = pg_catalog as $$
+  select m->>'id' from jsonb_array_elements(case when jsonb_typeof(d->'members') = 'array' then d->'members' else '[]'::jsonb end) m where m->>'id' is not null
+  union
+  select 'g:' || (g->>'id') || ':' || coalesce(nullif(p->>'id', ''), 'i' || (n - 1))
+    from jsonb_array_elements(case when jsonb_typeof(d->'groups') = 'array' then d->'groups' else '[]'::jsonb end) g,
+         jsonb_array_elements(case when jsonb_typeof(g->'people') = 'array' then g->'people' else '[]'::jsonb end) with ordinality x(p, n)
+   where g->>'id' is not null $$;
+
 -- 로그인 열쇠 만들기 (180일). 지난 열쇠는 치우고, 한 회원당 최근 10개만
 create or replace function public.mv_session(p_view uuid) returns text
 language plpgsql security definer set search_path = public, extensions, pg_temp as $$
@@ -61,7 +72,7 @@ language plpgsql security definer set search_path = public, extensions, pg_temp 
 declare uid uuid := auth.uid(); t text; vid uuid;
 begin
   if uid is null then raise exception 'not authenticated' using errcode = '28000'; end if;
-  if not exists (select 1 from coach_state s, jsonb_array_elements(s.data->'members') m where s.user_id = uid and m->>'id' = p_mid) then
+  if not exists (select 1 from coach_state s, mv_mids(s.data) x where s.user_id = uid and x = p_mid) then
     raise exception 'no such member' using errcode = '22023';
   end if;
   t := translate(encode(gen_random_bytes(24), 'base64'), '+/=', '-_');
@@ -96,8 +107,13 @@ begin
   return found;
 end $$;
 
+-- 그룹 반원의 회원 화면을 쓸 수 있는지 코치 앱이 묻는 함수
+create or replace function public.mv_group_ready() returns boolean
+language sql immutable set search_path = pg_catalog as $$ select true $$;
+
 -- 회원용 내용 올리기. p_version이 서버의 지금 버전과 다르면 -1 (오래된 기기가 옛 횟수로 덮지 못함)
 -- p_items: [{ "mid": "...", "data": {...} 또는 null }]. 링크를 만든 회원 것만 바뀐다. 코치가 삭제한 회원의 줄은 지운다
+-- (반에서 뺀 반원은 코치 데이터에 남아 있으므로 줄도 남고, data가 null이라 볼 수 없게 된다)
 create or replace function public.mv_push(p_version bigint, p_items jsonb) returns int
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare uid uuid := auth.uid(); v bigint; d jsonb; n int;
@@ -109,10 +125,9 @@ begin
   if exists (select 1 from jsonb_array_elements(p_items) i where length((i->'data')::text) > 100000) then
     raise exception 'item too large' using errcode = '22023';
   end if;
-  if jsonb_typeof(d->'members') = 'array' then
-    delete from member_view w where w.user_id = uid
-       and not exists (select 1 from jsonb_array_elements(d->'members') m where m->>'id' = w.mid);
-  end if;
+  delete from member_view w where w.user_id = uid
+     and jsonb_typeof(d->(case when w.mid like 'g:%' then 'groups' else 'members' end)) = 'array'   -- 목록이 통째로 없으면 지우지 않는다
+     and w.mid not in (select mv_mids(d));
   update member_view w set data = case when jsonb_typeof(i->'data') = 'object' then i->'data' end, ver = v, pushed_at = now()
     from jsonb_array_elements(p_items) i where w.user_id = uid and w.mid = i->>'mid';
   get diagnostics n = row_count;
@@ -170,9 +185,9 @@ language sql security definer set search_path = public, pg_temp as $$
   delete from member_view_session where key_hash = mv_hash(p_key) $$;
 
 -- ---------- 5. 실행 권한 ----------
-revoke all on function public.mv_hash(text), public.mv_out(jsonb, timestamptz), public.mv_session(uuid) from public, anon, authenticated;
-revoke all on function public.mv_link(text), public.mv_list(), public.mv_reset_pin(text), public.mv_cut(text), public.mv_push(bigint, jsonb) from public, anon, authenticated;
-grant execute on function public.mv_link(text), public.mv_list(), public.mv_reset_pin(text), public.mv_cut(text), public.mv_push(bigint, jsonb) to authenticated;
+revoke all on function public.mv_hash(text), public.mv_out(jsonb, timestamptz), public.mv_session(uuid), public.mv_mids(jsonb) from public, anon, authenticated;
+revoke all on function public.mv_link(text), public.mv_list(), public.mv_reset_pin(text), public.mv_cut(text), public.mv_push(bigint, jsonb), public.mv_group_ready() from public, anon, authenticated;
+grant execute on function public.mv_link(text), public.mv_list(), public.mv_reset_pin(text), public.mv_cut(text), public.mv_push(bigint, jsonb), public.mv_group_ready() to authenticated;
 revoke all on function public.mv_status(text), public.mv_set_pin(text, text), public.mv_login(text, text), public.mv_read(text), public.mv_logout(text) from public;
 grant execute on function public.mv_status(text), public.mv_set_pin(text, text), public.mv_login(text, text), public.mv_read(text), public.mv_logout(text) to anon, authenticated;
 

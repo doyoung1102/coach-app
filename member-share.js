@@ -2,7 +2,7 @@
 // 원칙: 회원에게 보낼 칸은 여기서 하나하나 골라 담는다(회원 기록을 통째로 넘기지 않는다). 남은 횟수는 logic.js 계산을 그대로 쓴다.
 // 이름·링크 값을 console에 찍지 않는다.
 
-import { leftOf, inCur, isEnd, numOf, rnState, mkOf, mkFrom } from './logic.js';
+import { leftOf, inCur, isEnd, numOf, rnState, mkOf, mkFrom, gPid, gPays, gLeft, gCame, isGm } from './logic.js';
 import { urlOf } from './clip.js';
 
 const at = l => l.date + l.time;
@@ -50,10 +50,42 @@ export function buildView(S, m, { notesFrom, today, req, cmt, hol, rn }) {
   };
 }
 
-// 링크를 만든 회원들 것만 (links: listLinks 결과). 삭제한 회원은 빼면 서버가 줄을 지운다
+// ---------- 그룹 반원 (docs/spec/update2.md 1단계) ----------
+// 반원은 S.members가 아니라 반 안에 있다. 링크의 mid는 'g:<반 id>:<반원 id>' (id가 없는 옛 반원은 'i0'처럼 반 안의 순서). 서버의 mv_mids와 같은 모양
+export const gMid = (g, p) => 'g:' + g.id + ':' + gPid(g, p);
+// 링크의 mid가 누구인지: { m } 회원 | { g, p } 반원(뺀 반원·없앤 반도) | null 없음
+export function findWho(S, mid) {
+  const m = S.members.find(x => x.id === mid); if (m) return { m };
+  if (String(mid).startsWith('g:')) for (const g of S.groups || []) for (const p of g.people || []) if (gMid(g, p) === mid) return { g, p };
+  return null;
+}
+// 반원 한 명의 화면 내용. 반에서 뺀 반원과 없앤 반은 null (서버에서 볼 수 없게 됨)
+// 연락처, 다른 반원의 이름·인원수, 금액, 휴강 사유는 보내지 않는다. 변경 신청·공휴일·재등록·댓글 표시도 없어 회원 화면에 그 버튼이 나오지 않는다
+// total: 가장 최근에 등록한 횟수 (남은 횟수는 여러 번 등록한 것이 이어져서 이보다 많을 수 있다)
+// st: 'ok' 참석 | 'abs' 결석 | 'off' 휴강. 앞으로의 수업에 결석을 미리 적어 두었으면 abs: true
+export function buildGView(S, g, p, { today }) {
+  if (!g || !p || g.end || p.out) return null;
+  const id = gPid(g, p), away = d => (p.outs || []).some(([a, b]) => b && d >= a && d < b), abs = d => (p.abs || []).includes(d);   // away: 반에서 빠져 있던 기간 (logic.js gAway와 같게)
+  const mine = S.lessons.filter(l => l.gid === g.id && (isGm(l) ? l.who.includes(id) : l.date >= (p.since || '') && !away(l.date)));
+  const st = l => l.status !== 'ok' ? 'off' : (isGm(l) ? gCame(l).includes(id) : !abs(l.date)) ? 'ok' : 'abs';
+  const last = gPays(S, g, p).filter(x => +x.c > 0).reduce((a, x) => !a || x.date >= a.date ? x : a, null), total = last ? +last.c : +(p.total ?? 4) || 0, left = Math.max(0, gLeft(S, g, p));
+  return {
+    v: 1, grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
+    next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12).map(l => ({ d: l.date, t: l.time, dur: +l.dur || 50, mk: isGm(l), ...(!isGm(l) && abs(l.date) ? { abs: true } : {}) })),
+    past: mine.filter(l => l.status !== 'plan').sort(asc).reverse().slice(0, 60).map(l => ({ d: l.date, t: l.time, st: st(l), n: null, mk: isGm(l) })),
+    notes: [],
+  };
+}
+// 링크를 만든 사람들 것만 (links: listLinks 결과). 삭제한 회원은 빼면 서버가 줄을 지운다
+// 서버는 한 명이라도 10만 자를 넘으면 전체를 거절한다. 서버가 세는 글자에는 , 와 : 뒤의 빈칸도 들어가므로 넉넉히 센다
+const tooBig = d => { const j = JSON.stringify(d); return j.length + (j.match(/[,:]/g) || []).length > 100000; };
+// 한 명의 내용이 너무 크거나 만들다 오류가 나면 그 사람만 건너뛴다(화면은 지난번 내용 그대로). 다른 사람 것은 그대로 올라간다
 export const buildItems = (S, links, today, req, cmt, hol, rn) => links.flatMap(k => {
-  const m = S.members.find(x => x.id === k.mid);
-  return m ? [{ mid: k.mid, data: buildView(S, m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn }) }] : [];
+  try {
+    const w = findWho(S, k.mid); if (!w) return [];
+    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn }) : buildGView(S, w.g, w.p, { today });
+    return tooBig(data) ? [] : [{ mid: k.mid, data }];
+  } catch (e) { return []; }
 });
 
 // ---------- 서버 호출 (sb: 로그인한 supabase 클라이언트) ----------
@@ -67,6 +99,8 @@ export const listLinks = sb => rpc(sb, 'mv_list');                         // [{
 export const makeLink = (sb, mid) => rpc(sb, 'mv_link', { p_mid: mid });   // 링크 값(한 번만 받음). 다시 만들면 옛 링크는 끊긴다
 export const resetPin = (sb, mid) => rpc(sb, 'mv_reset_pin', { p_mid: mid });
 export const cutLink = (sb, mid) => rpc(sb, 'mv_cut', { p_mid: mid });
+// 반원 링크를 만들 수 있는지 (supabase-member-group.sql). SQL 실행 전이면 false, 연결 오류면 던진다(나중에 다시 묻기)
+export const groupReady = async sb => { try { return (await rpc(sb, 'mv_group_ready')) === true; } catch (e) { if (e.code === 'NO_SQL') return false; throw e; } };
 export const linkUrl = (token, base) => new URL('member.html', base).href + '#' + token;
 export const inviteText = (S, m, url) => `${m.name}님, 남은 레슨과 다음 레슨을 볼 수 있는 화면이에요 🎾\n${url}\n처음 열 때 숫자 6자리 비밀번호를 정해 주세요. 본인만 보는 링크이니 다른 분께 전달하지 말아 주세요.`;
 

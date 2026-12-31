@@ -140,7 +140,7 @@ export const isLocked = (l, today) => !!l.mid && l.status !== 'plan' && procDay(
 
 // ---------- 기록 (S.hist, 앱 안에서 지우지 않음) ----------
 export const ST_LABEL = { plan: '예정', ok: '진행', noshow: '노쇼·차감', miss: '회원 휴강', off: '휴강', del: '삭제' };
-export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', hol: '공휴일 확인', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청', since: '시작일 변경' };
+export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', team: '팀 함께', hol: '공휴일 확인', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청', since: '시작일 변경' };
 export const kindOf = (from, to) => (HELD.includes(from) && !HELD.includes(to)) || (to === 'plan' && from !== 'plan') ? 'undo' : 'proc';
 export const KIND_LABEL = { proc: '처리', undo: '되돌림' };
 const whyOf = (st, why) => (st === 'miss' || st === 'off') && why ? why : undefined;
@@ -601,6 +601,7 @@ export function histLine(e) {
   else if (ev === 'gbase') change = '남은 횟수 직접 고침';
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;
   else if (ev === 'mdel') change = '회원 삭제';
+  else if (ev === 'split') { change = e.undo ? '나누기 되돌림' : `한 줄이던 회원을 ${e.n}명으로 나눔 · 남은 ${e.l1}회`; if (e.undo) kind = '되돌림'; }
   else if (ev === 'rn') { change = e.to ? `재등록 의사 · ${RN_LABEL[e.to] || e.to}${e.u ? ` (${md(e.u)}까지 더 기다림)` : ''}` : '재등록 의사 지움'; if (e.via === 'undo') kind = '되돌림'; }
   else if (ev === 'back') { change = e.undo ? '다시 이어가기 취소' : '종료한 회원 다시 이어가기'; if (e.undo) kind = '되돌림'; }
   // 동기화 (sync.js). 이름·전화번호는 기록에 없다
