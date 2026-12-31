@@ -73,17 +73,20 @@ export function findWho(S, mid) {
 // total: 가장 최근에 등록한 횟수 (남은 횟수는 여러 번 등록한 것이 이어져서 이보다 많을 수 있다)
 // st: 'ok' 참석 | 'abs' 결석 | 'off' 휴강. 앞으로의 수업에 결석을 미리 적어 두었으면 abs: true
 // rl이 있으면 다음 결제·규정과, 불참 신청을 받을 수업의 id·r을 더 보낸다. cut: 보강 없이 1회 차감하는 불참
-export function buildGView(S, g, p, { today, rl }) {
+// 그룹 휴강 (docs/spec/goff.md). 계산은 rule.js goffViewOf 값이고, 여기 적은 칸만 보낸다(다른 반원의 이름·답·희망 인원수는 보내지 않는다)
+//   st: 'wait' 답 기다림·코치 확정 전 | 'want' 보강하기로 함 | 'mk' 보강 잡힘 | 'dc' 휴강 할인, w: 'y' 보강 | 'n' 할인, min: 보강 최소 인원, ea: 할인받으면 얼마인지(모르면 칸 없음), amt: 확정된 할인액
+export const goffOut = a => (a || []).map(o => ({ g: true, id: String(o.id), d: o.d, t: o.t, st: o.st, w: o.w || '', wt: +o.wt || 0, by: o.by || '', ask: !!o.ask, min: +o.min || 3, ...(o.nx ? { nx: true } : {}), ...(+o.ea > 0 ? { ea: +o.ea } : {}), ...(+o.amt > 0 ? { amt: +o.amt } : {}), ...(o.mt ? { mt: { d: o.mt.d, t: o.mt.t } } : {}) }));
+export function buildGView(S, g, p, { today, rl, of }) {
   if (!g || !p || g.end || p.out) return null;
-  const V = rl ? RL.gViewOf(S, g, p, today) : null, cut = d => V && (p.cut || []).includes(d) ? { cut: true } : {};
+  const V = rl ? RL.gViewOf(S, g, p, today) : null, O = of ? goffOut(RL.goffViewOf?.(S, g, p, today)) : [], cut = d => V && (p.cut || []).includes(d) ? { cut: true } : {};
   const id = gPid(g, p), away = d => (p.outs || []).some(([a, b]) => b && d >= a && d < b), abs = d => (p.abs || []).includes(d);   // away: 반에서 빠져 있던 기간 (logic.js gAway와 같게)
   const mine = S.lessons.filter(l => l.gid === g.id && (isGm(l) ? l.who.includes(id) : l.date >= (p.since || '') && !away(l.date)));
   const st = l => l.status !== 'ok' ? 'off' : (isGm(l) ? gCame(l).includes(id) : !abs(l.date)) ? 'ok' : 'abs';
   const last = gPays(S, g, p).filter(x => +x.c > 0).reduce((a, x) => !a || x.date >= a.date ? x : a, null), total = last ? +last.c : +(p.total ?? 4) || 0, left = Math.max(0, gLeft(S, g, p));
   return {
-    v: 1, ...ruleOut(V), grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
+    v: 1, ...ruleOut(V), ...(O.length ? { off: O } : {}), grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12).map(l => { const r = V?.r?.[l.id]; return { ...(r ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 50, mk: isGm(l), ...(!isGm(l) && abs(l.date) ? { abs: true, ...cut(l.date) } : {}), ...(r ? { r } : {}) }; }),
-    past: mine.filter(l => l.status !== 'plan').sort(asc).reverse().slice(0, 60).map(l => ({ d: l.date, t: l.time, st: st(l), n: null, mk: isGm(l), ...(!isGm(l) && st(l) === 'abs' ? cut(l.date) : {}) })),
+    past: mine.filter(l => l.status !== 'plan').sort(asc).reverse().slice(0, 60).map(l => ({ d: l.date, t: l.time, st: st(l), n: null, mk: isGm(l), ...(!isGm(l) && st(l) === 'abs' ? cut(l.date) : {}), ...(V && isGm(l) && st(l) === 'abs' && (l.gx || []).includes(id) ? { cut: true } : {}), ...(V && st(l) === 'off' && typeof l.gf?.r?.[id] === 'number' ? { dc: true } : {}) })),
     notes: [],
   };
 }
@@ -94,7 +97,7 @@ const tooBig = d => { const j = JSON.stringify(d); return j.length + (j.match(/[
 export const buildItems = (S, links, today, req, cmt, hol, rn, rl, of) => links.flatMap(k => {
   try {
     const w = findWho(S, k.mid); if (!w) return [];
-    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn, rl, of }) : buildGView(S, w.g, w.p, { today, rl });
+    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn, rl, of }) : buildGView(S, w.g, w.p, { today, rl, of });
     return tooBig(data) ? [] : [{ mid: k.mid, data }];
   } catch (e) { return []; }
 });

@@ -78,7 +78,7 @@ function clipShow(b) {
   v.onerror = () => { box.innerHTML = '<p>영상을 불러오지 못했어요. 이미 지워졌을 수 있어요.</p>'; };
   box.replaceChildren(v, s); v.play().catch(() => { });
 }
-const gRow = l => row(l, `<span class="${Object.hasOwn(GST, l.st) ? l.st : ''}">${l.cut ? '불참 · 1회 차감' : GST[l.st] || ''}</span>`), absSay = l => l.abs ? `<span class="st">${l.cut ? '불참 예정<small>1회 차감</small>' : '결석 예정'}</span>` : '';
+const gRow = l => row(l, `<span class="${Object.hasOwn(GST, l.st) ? l.st : ''}">${l.cut ? '불참 · 1회 차감' : l.dc ? '휴강 할인' : GST[l.st] || ''}</span>`), absSay = l => l.abs ? `<span class="st">${l.cut ? '불참 예정<small>1회 차감</small>' : '결석 예정'}</span>` : '';
 const pastRow = l => view.grp ? gRow(l) : row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${l.cut ? '회원 사정<small>1회 차감</small>' : ST[l.st] || ''}${['miss', 'off'].includes(l.st) && isD(l.mt?.d) ? `<small> → ${md(l.mt.d)} ${esc(l.mt.t)} 보강</small>` : ''}</span>`);
 // ---------- 노트 댓글 ----------
 const canCm = n => !!(cms && view.cmt && n.k), cmsOf = k => cms.filter(c => c.k === k);
@@ -162,7 +162,23 @@ const offOpen = o => !!o.ask && o.st !== 'mk' && isD(o.by) && o.by >= today();
 const offW = o => { if (!o.ask) return o.w || ''; const a = (offs || []).find(x => x.lid === o.id && x.d === o.d); return a && !(+o.wt >= Date.parse(a.at)) ? a.w : o.w || ''; };   // 답을 받는 중일 때만 서버의 내 답을 보고, 코치님이 대신 적은 답과 견줘 나중 것을 쓴다
 // 지금 보여 줄 상태. 내 답이 코치 앱에 아직 안 닿았으면 내 답을 따르고, 답 없이 기한이 지났으면 연기로 본다
 const offSt = o => o.st === 'mk' ? 'mk' : offW(o) !== (o.w || '') ? (offW(o) === 'y' ? 'want' : 'no') : o.st !== 'wait' ? o.st : !offOpen(o) ? 'no' : offW(o) === 'y' ? 'want' : offW(o) === 'n' ? 'no' : 'wait';
+// 그룹 반원의 휴강 (docs/spec/goff.md): 보강을 원하는지 할인을 받을지. 코치님이 확정하기 전에는 'wait'이고 횟수·금액은 바뀌지 않는다
+const GOFFW = { y: '보강을 원해요', n: '할인받을게요' };
+function gOffHtml(o) {
+  const w = offW(o), open = offOpen(o), dcS = +o.ea > 0 ? `${wonS(o.ea)}을` : '1회분 금액을', nx = `${o.nx ? '그다음' : '다음'} 결제에서`, rule = `<p>보강은 ${+o.min || 3}명 이상 원하실 때 해요. 보강하지 않으면 이 수업을 1회로 세고, ${nx} ${dcS} 빼 드려요.</p>`, ok = ' 코치님이 확인하고 정해서 알려 드려요.';
+  const body = o.st === 'mk' ? `<p>보강이 잡혔어요.</p><div class="big">${isD(o.mt?.d) ? `${long(o.mt.d)} ${esc(o.mt.t)}` : ''}</div><p>못 오시면 1회 진행한 것으로 세고 추가 보강·할인은 없어요.</p>`
+    : o.st === 'dc' ? `<p role="status">${w === 'y' ? '이번에는 보강 대신 할인으로 정해졌어요. ' : ''}이 수업은 1회로 세고, 휴강 할인 ${+o.amt > 0 ? wonS(o.amt) + '을' : '금액을'} ${nx} 빼 드려요.</p>`
+    : o.st === 'want' ? '<p role="status">보강하기로 했어요. 날짜는 코치님이 정해서 알려 드려요.</p>'
+    : w === 'y' ? `<p role="status">보강을 원한다고 알렸어요.${ok}</p>${rule}`
+    : w === 'n' ? `<p role="status">할인받겠다고 알렸어요.${ok}</p><p>할인으로 정해지면 이 수업을 1회로 세고, ${nx} ${dcS} 빼 드려요.</p>`
+    : open ? `<p>아직 횟수는 줄지 않았어요. 다음 결제일은 그대로예요.</p>${rule}` : `<p role="status">답할 수 있는 날이 지나 할인으로 정해요.${ok}</p>`;
+  const bt = v => `<button class="btn pick w" data-act="off" data-id="${esc(o.id)}" data-v="${v}" aria-pressed="${w === v}" ${offBusy ? 'disabled' : ''}>${w === v ? '✓ ' : ''}${GOFFW[v]}</button>`;
+  const ask = o.st !== 'wait' || !open ? '' : !offs ? '<p>고르신 답을 불러오지 못했어요. 잠시 뒤 화면을 다시 열어 주세요.</p>'
+    : `${bt('y')}${bt('n')}<p class="k">${w ? `${mdK(o.by)}까지 바꿀 수 있어요.` : `${mdK(o.by)}까지 답이 없으면 할인으로 정해요.`}</p><div class="err" role="alert">${offErr[o.id] || ''}</div>`;
+  return `<b>${mdK(o.d)} 수업을 ${o.d < today() ? '쉬었어요' : '쉬어요'}</b>${body}${ask}`;
+}
 function offHtml(o) {
+  if (o.g) return gOffHtml(o);
   const st = offSt(o), w = offW(o), open = offOpen(o), mv = (n, a, b) => isD(a) && isD(b) && a !== b ? `<div><dt>${n}</dt><dd>${mdK(a)} → ${mdK(b)}</dd></div>` : '';
   const rows = (o.pre ? '' : mv('다음 결제일', o.p0, o.p1)) + mv('마지막 레슨', o.e0, o.e1), late = `${rows ? `<dl>${rows}</dl>` : ''}${o.pre ? '<p>결제는 그대로이고 일정만 뒤로 가요.</p>' : ''}`;
   const tm = o.tm ? '<p>함께 하시는 분이 모두 원하실 때 보강해요.</p>' : '';
@@ -175,7 +191,7 @@ function offHtml(o) {
     : `${bt('y')}${bt('n')}<p class="k">${w ? `${mdK(o.by)}까지 바꿀 수 있어요.` : `${mdK(o.by)}까지 답이 없으면 뒤로 미뤄요.`}</p><div class="err" role="alert">${offErr[o.id] || ''}</div>`;
   return `<b>${mdK(o.d)} 레슨을 ${o.d < today() ? '쉬었어요' : '쉬어요'}</b>${body}${ask}`;
 }
-const offCards = top => offAll().filter(o => (offOpen(o) && offSt(o) === 'wait') === top).map(o => `<div class="card hol offc" data-off="${esc(o.id)}">${offHtml(o)}</div>`).join('');   // 답을 기다리는 것만 맨 위에
+const offCards = top => offAll().filter(o => (offOpen(o) && (o.g ? o.st === 'wait' && !offW(o) : offSt(o) === 'wait')) === top).map(o => `<div class="card hol offc" data-off="${esc(o.id)}">${offHtml(o)}</div>`).join('');   // 답을 기다리는 것만 맨 위에
 function offFill() { for (const el of app.querySelectorAll('[data-off]')) { const o = offAll().find(x => x.id === el.dataset.off); if (o) el.innerHTML = offHtml(o); } }   // 카드만 다시 그린다 (누른 자리가 움직이지 않게)
 async function loadOffs() {
   const n = seq, g = offGen, key = store.get(token); if (!key || !offAll().length) { offs = null; return; }
@@ -190,9 +206,9 @@ async function offSend(b) {
   offBusy = '';
   if (st === 'bad') return boot();
   if (st === 'ok') { if (offW(o) !== v) offs = [...(offs || []).filter(a => a.lid !== id), { lid: id, d: o.d, w: v, at: new Date(Math.max(Date.now(), (+o.wt || 0) + 1)).toISOString() }]; }   // 저장은 됐는데 다시 읽기만 못 한 경우
-  else offErr[id] = st === 'net' ? '연결하지 못했어요. 다시 눌러 주세요.' : st === 'late' ? '답할 수 있는 날이 지났어요. 코치님께 직접 연락해 주세요.' : st === 'gone' ? '그사이 코치님이 보강을 잡았거나 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.' : '답을 남기지 못했어요. 다시 눌러 주세요.';
+  else offErr[id] = st === 'net' ? '연결하지 못했어요. 다시 눌러 주세요.' : st === 'late' ? '답할 수 있는 날이 지났어요. 코치님께 직접 연락해 주세요.' : st === 'gone' ? (o.g ? '그사이 코치님이 정했거나' : '그사이 코치님이 보강을 잡았거나') + ' 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.' : '답을 남기지 못했어요. 다시 눌러 주세요.';
   offFill();
-  if (st === 'gone' && tab === 'home') { msg = '그사이 코치님이 보강을 잡았거나 일정이 바뀌었어요. 지금 일정을 확인해 주세요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }
+  if (st === 'gone' && tab === 'home') { msg = (o.g ? '그사이 코치님이 정했거나' : '그사이 코치님이 보강을 잡았거나') + ' 일정이 바뀌었어요. 지금 일정을 확인해 주세요.'; const v0 = view; await refresh(); if (n === seq && view !== v0) scrollTo(0, 0); msg = ''; }
 }
 // ---------- 재등록 의사 (docs/spec/stage3b.md) ----------
 // 답만으로는 일정·횟수·결제가 바뀌지 않는다. 코치가 확정하면 rn.a가 'ok'가 된다 (무엇으로 확정했는지는 오지 않는다)
@@ -261,13 +277,15 @@ const reqBtn = (l, w) => !canReq(l) ? '' : waitOf(l) ? '<span class="st wait">�
 const wonS = n => (+n).toLocaleString('ko-KR') + '원';
 function payCard() {
   const p = view.pay, q = view.rl, t = today(); if (!p) return '';
-  const d = isD(p.d) ? p.d : '', amt = +p.amt > 0 ? wonS(p.amt) : '';
+  const d = isD(p.d) ? p.d : '', dc = +p.dc > 0 ? +p.dc : 0, calc = dc && +p.f > 0 && !p.done, amt = calc || (dc && !p.done && !(+p.amt > 0)) ? '' : +p.amt > 0 ? wonS(p.amt) : '';
+  const ds = (Array.isArray(p.ds) ? p.ds : []).filter(isD).map(md).join(', '), dcT = `휴강 할인${ds ? `(${ds})` : ''}`;   // 휴강 할인 (docs/spec/goff.md): 기본 금액 − 할인 = 결제하실 금액
+  const dcH = !dc ? '' : calc ? `<div class="offc"><dl><div><dt>기본 금액</dt><dd>${wonS(p.f)}</dd></div><div><dt>${dcT}</dt><dd>−${wonS(dc)}</dd></div><div><dt>결제하실 금액</dt><dd>${wonS(Math.max(0, +p.amt || 0))}</dd></div></dl></div>` : `<p>${dcT} ${wonS(dc)}을 ${p.done ? '그다음 결제에서 빼 드려요.' : '빼 드려요.'}</p>`;
   const big = p.done ? '결제를 마쳤어요' : d ? long(d) : '아직 정해지지 않았어요';
-  const sub = p.done ? '다음 회차까지 결제하셨어요.' : [amt || '금액은 코치님께 확인해 주세요.', !d ? '날짜가 정해지면 여기에 보여요.' : d < t ? '결제일이 지났어요. 이미 결제하셨으면 코치님께 알려 주세요.' : d === t ? '오늘이 결제일이에요.' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
+  const sub = p.done ? '다음 회차까지 결제하셨어요.' : [calc ? '' : amt || '금액은 코치님께 확인해 주세요.', !d ? '날짜가 정해지면 여기에 보여요.' : d < t ? '결제일이 지났어요. 이미 결제하셨으면 코치님께 알려 주세요.' : d === t ? '오늘이 결제일이에요.' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
   const by = q && isD(q.by) ? q.by : '';
   const mk = !q ? '' : `<div class="mkl"><div class="k">개인 사정 보강 · 이번 회차</div><div class="big">${+q.left > 0 ? `${+q.left}회 남았어요` : +q.n > 0 ? '모두 썼어요' : '없어요'}</div>${+q.left > 0 ? `<p>${!by ? '기한은 다음 결제일이 정해지면 보여요.' : by < t ? `기한(${long(by)})이 지났어요.` : `${long(by)}까지 할 수 있어요.`}</p>` : ''}</div>`;
   const has = q || (view.next || []).some(l => l.r);
-  return `<div class="card"><div class="k">다음 결제</div><div class="big">${big}</div><p class="sub">${sub}</p>${mk}${has && view.rtx ? `<details class="rtx"><summary>${view.grp ? '불참 규정 보기' : '휴강 규정 보기'}</summary><p>${esc(view.rtx)}</p></details>` : ''}</div>`;
+  return `<div class="card"><div class="k">다음 결제</div><div class="big">${big}</div>${sub || !dcH ? `<p class="sub">${sub}</p>` : ''}${dcH}${mk}${has && view.rtx ? `<details class="rtx"><summary>${view.grp ? '불참 규정 보기' : '휴강 규정 보기'}</summary><p>${esc(view.rtx)}</p></details>` : ''}</div>`;
 }
 // 확인 창 내용. wants: 고른 희망 시간 (보강 기한보다 늦은지 보려고)
 function sureHtml(wants) {

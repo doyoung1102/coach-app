@@ -214,3 +214,21 @@ test('휴강 답: buildItems·pushViews가 of를 맨 뒤로 전하고, listOffs�
   await pushViews(sb, s, 3, opt.today, true, true, true, true, true, true); assert.deepEqual(has(), [true, false]); await pushViews(sb, s, 3, opt.today, true, true, true, true, true); assert.deepEqual(has(), [false, false]);
   assert.deepEqual(await listOffs({ rpc: async f => ({ data: [f] }) }), ['mv_off_list']); await assert.rejects(listOffs({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), e => e.code === 'NO_SQL');
 });
+
+// ---------- 그룹 휴강: 희망자 보강 / 휴강 할인 (docs/spec/goff.md) ----------
+import { goffOut } from '../member-share.js';
+const GOF = { g: true, id: 'gl3', d: '2026-12-20', t: '10:00', st: 'wait', w: '', wt: 5, by: '2099-01-01', ask: true, min: 3, ea: 40000 };
+test('그룹 휴강: 적어 둔 칸만 보내고 다른 반원의 이름·답·인원수는 버린다', () => {
+  assert.deepEqual(goffOut(undefined), []); assert.deepEqual(goffOut([{ ...GOF, why: '비밀', who: ['i0', 'px'], a: { i0: { w: 'y' } }, n: 2, s: 'c', p0: 'x' }]), [GOF]);
+  assert.deepEqual(goffOut([{ id: 7, d: 'a', t: 'b', st: 'mk', by: 'c', mt: { d: 'd', t: 'e', who: ['i0'] } }]), [{ g: true, id: '7', d: 'a', t: 'b', st: 'mk', w: '', wt: 0, by: 'c', ask: false, min: 3, mt: { d: 'd', t: 'e' } }]);
+  assert.deepEqual(goffOut([{ ...GOF, st: 'dc', ea: 0, amt: 40000 }]).map(o => ['ea' in o, o.amt]), [[false, 40000]]);
+});
+test('그룹 휴강: 반원 화면은 of가 꺼져 있거나 자료가 없으면 완전히 같음, 할인 휴강·보강 불참 표시는 본인 것만', () => {
+  const s = RUS(), g = s.groups[0], [o, p] = g.people, j = (x, k) => JSON.stringify(buildGView(s, g, x, k)); for (const x of [o, p]) assert.equal(j(x, { ...ro, of: true }), j(x, ro));
+  const base = buildGView(s, g, p, ro); s.lessons.find(l => l.id === 'gl3').gf = { by: '2026-12-23', t: 1, who: ['px', 'i0'], a: {}, done: 2, r: { px: 40000, i0: 'mk' } }; s.lessons.find(l => l.id === 'gm1').gx = ['px'];
+  const at = (v, d) => v.past.filter(l => l.d === d), v = buildGView(s, g, p, ro); assert.deepEqual(at(v, '2026-12-22').map(l => [l.st, l.cut, l.mk]), [['abs', true, true]]); assert.ok(at(v, '2026-12-20').every(l => l.dc === true && l.st === 'off'));
+  const w = buildGView(s, g, o, ro); assert.ok(at(w, '2026-12-20').length === 1 && !w.past.some(l => l.dc)); assert.ok(!at(w, '2026-12-22')[0].cut); for (const x of [v, w]) assert.ok(!/비밀사유|"who"|"gf"|"gx"/.test(JSON.stringify(x))); assert.ok(!base.past.some(l => l.dc || (l.mk && l.cut)));
+});
+test('그룹 휴강: buildItems가 of를 반원에게도 전함 (rule.js에 계산이 있을 때)', { skip: !RL.goffViewOf }, () => {
+  const s = RUS(), g = s.groups[0], p = g.people[1], it = of => buildItems(s, [{ mid: 'g:g1:px' }], opt.today, true, true, true, true, true, of)[0].data; assert.ok(!('off' in it(false))); assert.deepEqual(it(true).off || [], goffOut(RL.goffViewOf(s, g, p, opt.today)));
+});

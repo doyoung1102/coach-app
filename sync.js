@@ -110,6 +110,14 @@ const byId = (arr, k = 'id') => new Map(arr.filter(x => x && x[k] != null).map(x
 const idsOf = (...maps) => { const s = []; const seen = new Set(); for (const m of maps) if (m) for (const k of m.keys()) if (!seen.has(k)) { seen.add(k); s.push(k); } return s; };
 const ownerKey = l => l.mid ? 'm:' + l.mid : l.gid ? 'g:' + l.gid : null;
 const procS = l => stable([l.status ?? null, l.why ?? null]);
+// 그룹 휴강 답(l.gf, docs/spec/goff.md) 합치기: 반원마다 나중에 한 답, 확정은 한쪽만 했으면 그대로, 한쪽이 취소했으면 취소(그사이 돌려드린 것이 있으면 확정한 쪽), 둘 다 했으면 나중 것
+function mergeGf(b, m, t) {
+  const c = (+m.t || 0) >= (+t.t || 0) ? m : t, o = clone({ by: c.by, t: c.t, who: [...new Set([...m.who, ...t.who])], a: {} });
+  for (const k of new Set([...Object.keys(m.a || {}), ...Object.keys(t.a || {})])) { const x = m.a?.[k], y = t.a?.[k]; o.a[k] = clone(!y || (x && (+x.t || 0) > (+y.t || 0)) ? x : y); }
+  const d = m.done && t.done ? m.done > t.done ? m : t : (x => x && (!(b?.done && b.done === x.done) || Object.keys(x.z || {}).some(k => !b.z?.[k])) ? x : null)(m.done ? m : t.done ? t : null);
+  if (d) { o.done = d.done; o.r = clone(d.r); const z = {}; for (const k of new Set([...Object.keys(m.z || {}), ...Object.keys(t.z || {})])) { const x = m.z?.[k], y = t.z?.[k]; if (x && y ? 1 : !b?.z?.[k]) z[k] = x || y; } if (Object.keys(z).length) o.z = z; }
+  return o;
+}
 const proc = l => l.here ? stable([procS(l), [...l.here].sort()]) : procS(l);   // here: 그룹 보강에 온 사람 (차감되는 사람)
 const isPlan = l => !l.status || l.status === 'plan';
 
@@ -232,6 +240,8 @@ export function merge(base, mine, theirs, opts = {}) {
         const mC = proc(m) !== proc(b), tC = proc(t) !== proc(b);
         if (mC && tC && proc(m) !== proc(t)) { side = 'theirs'; addConf(ownerKey(t), 'edit', id); }
         else side = mC && tC ? 'both' : mC ? 'mine' : tC ? 'theirs' : 'none';
+        const zN = x => x.gf && Object.keys(x.gf.z || {}).some(k => !b.gf?.z?.[k]);   // 한쪽은 휴강 할인을 돌려드리고 다른 쪽은 휴강을 되돌림 → 묻는다
+        if (b.status === 'off' && ((zN(m) && t.status !== 'off') || (zN(t) && m.status !== 'off'))) addConf(ownerKey(t), 'edit', id);
         // 한쪽은 레슨을 옮기고 다른 쪽은 재등록으로 그 레슨의 등록분(pre)을 정함 → 날짜에 따라 차감 등록분이 달라지므로 묻는다
         const when = x => stable([x.date, x.time]);
         const mD = when(m) !== when(b), tD = when(t) !== when(b), mPre = !!m.pre !== !!b.pre, tPre = !!t.pre !== !!b.pre;
@@ -247,10 +257,11 @@ export function merge(base, mine, theirs, opts = {}) {
         else { side = 'theirs'; addConf(ownerKey(t), 'edit', id); }
         if (side === 'mine' || side === 'theirs') won.set(id, side);
       }
-      const out = fieldsOf(b, m, t, ['status', 'why', 'at', 'here', 'chg']);
+      const out = fieldsOf(b, m, t, ['status', 'why', 'at', 'here', 'gx', 'chg']);
       const src = side === 'mine' ? m : side === 'theirs' ? t : side === 'both' ? t : (b || t);
-      for (const k of ['status', 'why', 'here', 'chg']) if (src[k] !== undefined) out[k] = src[k];
+      for (const k of ['status', 'why', 'here', 'gx', 'chg']) if (src[k] !== undefined) out[k] = src[k];
       if (src.mr && (side === 'mine' || side === 'theirs')) out.mr = clone(src.mr); if (out.status !== 'miss') dropMr(out);
+      if (out.status !== 'off') delete out.gf; else if (m.gf && t.gf && !eq(m.gf, t.gf)) out.gf = mergeGf(b?.status === 'off' ? b.gf : null, m.gf, t.gf);   // 그룹 휴강 답
       if (out.status !== 'off') delete out.of;       // 휴강 답 (rule.js): 휴강이 아니면 떼고, 양쪽에서 답을 적었으면 나중 것
       else if (m.of && t.of && !eq(m.of, b?.of) && !eq(t.of, b?.of)) out.of = clone(!m.of.w !== !t.of.w ? (m.of.w ? m.of : t.of) : (+m.of.wt || 0) > (+t.of.wt || 0) ? m.of : t.of);   // 회원 사정 표시는 휴강을 정한 쪽을 따른다
       const at = side === 'both' ? [m.at, t.at].filter(x => x != null).sort((x, y) => x - y)[0] : side === 'none' ? field(b?.at, m.at, t.at) : src.at;
@@ -738,7 +749,7 @@ function applyBundle(data, c, X, O) {
     for (const k of ['pre', 'num']) { if (x && x[k] !== undefined) l[k] = x[k]; else delete l[k]; }
   }
 }
-function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here', 'chg', 'mr', 'of']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
+function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here', 'gx', 'chg', 'mr', 'of', 'gf']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
 
 const sideName = (X, side) => X.devName || (side === 'mine' ? '이 기기' : '다른 기기');
 const payBrief = p => ({ id: p.id, date: p.date, how: p.how, amt: p.amt, plan: p.plan, next: p.next || undefined });

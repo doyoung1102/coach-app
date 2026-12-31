@@ -146,7 +146,7 @@ export const kindOf = (from, to) => (HELD.includes(from) && !HELD.includes(to)) 
 export const KIND_LABEL = { proc: '처리', undo: '되돌림' };
 const whyOf = (st, why) => st && st !== 'plan' && st !== 'ok' && why ? why : undefined;
 
-function rec(S, e) {
+export function rec(S, e) {
   if (!Array.isArray(S.hist)) S.hist = [];
   for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
   S.hist.push(e);
@@ -161,7 +161,7 @@ function gmSnap(S, l) {
   return (g.people || []).filter(p => l.who.includes(gPid(g, p))).map(p => ({ g, p, l0: gLeft(S, g, p) }));
 }
 function gmLog(S, l, snap, now, via) {
-  for (const { g, p, l0 } of snap || []) { const l1 = gLeft(S, g, p); if (l1 !== l0) rec(S, { t: now, ev: 'gmk', gid: g.id, pid: gPid(g, p), lid: l.id, date: l.date, time: l.time, to: l1 < l0 ? 1 : 0, via, l0, l1 }); }
+  for (const { g, p, l0 } of snap || []) { const l1 = gLeft(S, g, p); if (l1 !== l0) rec(S, { t: now, ev: 'gmk', gid: g.id, pid: gPid(g, p), lid: l.id, date: l.date, time: l.time, to: l1 < l0 ? 1 : 0, x: gxHas(l, gPid(g, p)) ? 1 : undefined, via, l0, l1 }); }
 }
 function logSt(S, l, from, fw, to, tw, via, now, l0) {
   if (!l.mid) return isGm(l) ? rec(S, { t: now, ev: 'st', lid: l.id, gid: l.gid, date: l.date, time: l.time, from, to, fw: whyOf(from, fw), tw: whyOf(to, tw), k: kindOf(from, to), via }) : null;   // 개인 레슨과 그룹 보강만
@@ -186,9 +186,9 @@ export function applyStatus(S, l, st, why, opts = {}) {
   if (nextWhy) l.why = nextWhy; else delete l.why;
   if (HELD.includes(st) && l.ref) { const o = S.lessons.find(x => x.id === l.ref); if (o) o.mkId = l.id; }
   if (st === 'plan') delete l.at; else l.at = now;
-  if (st !== 'miss') dropMr(l); if (st !== 'off') delete l.of;
+  if (st !== 'miss') dropMr(l); if (st !== 'off') { delete l.of; delete l.gf; }
   if (!HELD.includes(st)) delete l.chg;
-  if (st !== 'ok') delete l.here;
+  if (st !== 'ok') { delete l.here; delete l.gx; }
   logSt(S, l, from, fw, st, l.why, opts.via, now, l0); gmLog(S, l, gm, now, opts.via);
   return prev;
 }
@@ -538,14 +538,26 @@ export function gIn(S, g, p, today) {
   const to = gFrom(S, g, today), o = (p.outs || []).map(x => x[1] ? x : [x[0], to]).filter(([a, b]) => a < b);
   if (o.length) p.outs = o; else delete p.outs;
 }
-export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && !isGm(l) && l.date >= p.since && (!(p.abs || []).includes(l.date) || (p.cut || []).includes(l.date)) && !gAway(p, l.date)).length + (p.mk || []).length + gmDone(S, g, p);
+export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && !isGm(l) && l.date >= p.since && (!(p.abs || []).includes(l.date) || (p.cut || []).includes(l.date)) && !gAway(p, l.date)).length + (p.mk || []).length + gmDone(S, g, p) + gxDone(S, g, p) + gfs(S, g, p).filter(l => gfR(l, gPid(g, p)) !== 'mk').length;
 // ---------- 그룹 보강 (docs/spec/stage4b.md) ----------
 // 레슨 하나 { gid, who: [부른 반원], here: [온 반원] }. 진행(ok)한 것만, 온 사람만 1회 쓴 것으로 센다. p.mk는 v33까지 "보강함"으로 적은 날짜(그대로 센다)
 const gmDone = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && gCame(l).includes(k)).length; };
-// 아직 보강을 하지 않은 결석 수 (반 전체가 쉰 날은 빼기)
+// 반 전체 휴강을 정한 결과 l.gf.r[pid] (docs/spec/goff.md): 숫자 = 휴강 할인(그 회차 1회를 마감한다), 'mk' = 보강하기로 함
+export const gfR = (l, k) => l.status === 'off' && !isGm(l) && l.gf?.done ? l.gf.r?.[k] : undefined;
+const gfs = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && (r => r === 'mk' || typeof r === 'number')(gfR(l, k))); };
+const gxHas = (l, k) => isGm(l) && l.status === 'ok' && (l.gx || []).includes(k);   // 휴강 보강을 잡고 오지 않아 1회 쓴 것
+const gxDone = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && gxHas(l, k)).length; };
+// 휴강해서 보강하기로 했는데 아직 하지 않은 수. 정한 뒤에 한 보강은 이것부터 한 것으로 본다. ex: 빼고 볼 보강 레슨
+export function gfWait(S, g, p, ex) {
+  const k = gPid(g, p), mk = gfs(S, g, p).filter(l => gfR(l, k) === 'mk'); if (!mk.length) return 0;
+  const d0 = ymd(new Date(Math.min(...mk.map(l => l.gf.done)))), used = S.lessons.filter(l => l !== ex && l.gid === g.id && l.date >= d0 && (gCame(l).includes(k) || gxHas(l, k))).length;
+  const pend = gPend(S, g, p) + (ex && (gCame(ex).includes(k) || gxHas(ex, k)) ? 1 : 0);
+  return Math.max(0, Math.min(pend, mk.length - used));   // 보강을 마친 휴강과 취소한 휴강이 엇갈려도 남은 보강보다 많아지지 않게
+}
+// 아직 보강을 하지 않은 결석 수 (반 전체가 쉰 날은 빼고, 휴강 보강을 기다리는 것은 더한다)
 export function gPend(S, g, p) {
   const off = new Set(S.lessons.filter(l => l.gid === g.id && !isGm(l) && l.status !== 'ok' && l.status !== 'plan').map(l => l.date));
-  return Math.max(0, (p.abs || []).filter(d => !off.has(d) && !(p.cut || []).includes(d)).length - (p.mk || []).length - gmDone(S, g, p));
+  return Math.max(0, (p.abs || []).filter(d => !off.has(d) && !(p.cut || []).includes(d)).length + gfs(S, g, p).filter(l => gfR(l, gPid(g, p)) === 'mk').length - (p.mk || []).length - gmDone(S, g, p) - gxDone(S, g, p));
 }
 // 결석 표시. how: '' 왔음 | 'mk' 결석(보강 대기) | 'cut' 결석(보강 없이 1회 차감, docs/spec/rule.md). 바뀐 게 없으면 null, 아니면 이전 값
 export const gAbs = (p, d) => !(p.abs || []).includes(d) ? '' : (p.cut || []).includes(d) ? 'cut' : 'mk';
@@ -565,19 +577,20 @@ export function gmGo(S, l, here, opts = {}) {
   const now = opts.now ?? Date.now(), ids = l.who.filter(x => here.includes(x)), was = gCame(l);
   if (!ids.length || (l.status === 'ok' && ids.length === was.length && ids.every(x => was.includes(x)))) return null;
   const prev = { ...l }, gm = gmSnap(S, l), from = l.status, fw = l.why;
-  l.here = ids; l.status = 'ok'; l.at = now; delete l.why;
+  const g = (S.groups || []).find(x => x.id === l.gid), gx = g ? l.who.filter(k => !ids.includes(k) && (p => p && gfWait(S, g, p, l) > 0)((g.people || []).find(q => gPid(g, q) === k))) : [];   // 휴강 보강을 잡고 안 온 사람: 1회 쓴 것으로 센다
+  l.here = ids; l.status = 'ok'; l.at = now; delete l.why; if (gx.length) l.gx = gx; else delete l.gx;
   if (from !== 'ok') logSt(S, l, from, fw, 'ok', undefined, opts.via, now);
   gmLog(S, l, gm, now, opts.via);
   return prev;
 }
 export const gLeft = (S, g, p) => gTotal(S, g, p) - gUsed(S, g, p);   // 음수면 넘겨 쓴 것
 // 반원 결제(첫 등록·재등록). c: 산 횟수. 2초 안에 다시 누르면 null
-export function gPay(S, g, p, { plan, how, amt, c, today, now = Date.now(), back, un, dueOn }) {
+export function gPay(S, g, p, { plan, how, amt, c, today, now = Date.now(), back, un, dueOn, gd }) {
   if (!back) { if (payBlocked(p, now)) return null; lastPay.set(p, now); }
   const l0 = gLeft(S, g, p), pay = { id: uid('p'), gid: g.id, pid: gPid(g, p), name: p.name, date: today, how, plan, amt: Math.round(+amt || 0), c: Math.round(+c || 0) };
-  if (!pay.plan) delete pay.plan; if (un) pay.un = true; if (dueOn) pay.dueOn = dueOn;
+  if (!pay.plan) delete pay.plan; if (un) pay.un = true; if (dueOn) pay.dueOn = dueOn; if (gd?.length) pay.gd = gd.map(x => ({ lid: x.lid, d: x.d, amt: x.amt }));   // gd: 이 결제에서 뺀 휴강 할인
   S.payments.push(pay);
-  rec(S, { t: now, ev: 'gpay', gid: g.id, pid: pay.pid, pay: pay.id, c: pay.c, how, back: back ? true : undefined, l0, l1: gLeft(S, g, p) });
+  rec(S, { t: now, ev: 'gpay', dc: pay.gd?.reduce((a, x) => a + x.amt, 0), gid: g.id, pid: pay.pid, pay: pay.id, c: pay.c, how, back: back ? true : undefined, l0, l1: gLeft(S, g, p) });
   return pay;
 }
 // 반원 결제 지우기 (재등록 되돌리기). 산 횟수도 함께 빠진다
@@ -621,9 +634,11 @@ export function histLine(e) {
   else if (ev === 'payDel') { change = `결제 지움 · ${md(e.on)} ${e.how || ''} ${wonT(e.amt)}`; if (e.via === 'undo') kind = '되돌림'; }
   else if (ev === 'payBack') { change = `지운 결제 되살림 · ${md(e.on)} ${wonT(e.amt)}`; kind = '되돌림'; }
   else if (ev === 'due') { change = e.to ? `결제 예정${e.on ? ' · ' + md(e.on) : ' (날짜 미정)'}` : '결제 예정 지움'; if (e.via === 'undo') kind = '되돌림'; }
-  else if (ev === 'gpay') change = `${e.back ? '결제 다시 넣음' : '결제'} · ${e.c}회${e.how ? ' · ' + e.how : ''}`;
+  else if (ev === 'gpay') change = `${e.back ? '결제 다시 넣음' : '결제'} · ${e.c}회${e.how ? ' · ' + e.how : ''}${e.dc ? ` · 휴강 할인 ${wonT(e.dc)} 뺌` : ''}`;
+  else if (ev === 'goff') { change = `${at(e.date, e.time)} 휴강 → ${e.to === 'mk' ? '보강하기로 함' : e.to === 'dc' ? `휴강 할인 ${wonT(e.amt)} · 1회 마감` : '정한 것 취소'}`; if (!e.to) kind = '되돌림'; }
+  else if (ev === 'gfz') { change = `${at(e.date, e.time)} 휴강 할인 ${wonT(e.amt)} ${e.to ? '돌려드림' : '돌려드림 취소'}`; if (!e.to) kind = '되돌림'; }
   else if (ev === 'gpayDel') { change = `결제 지움 · ${e.c}회`; kind = '되돌림'; }
-  else if (ev === 'gmk') { change = `${e.nm ? e.nm + ' · ' : ''}${at(e.date, e.time)} 보강 ${e.to ? '참석 · 1회 차감' : '차감 되돌림'}`; if (!e.to) kind = '되돌림'; }
+  else if (ev === 'gmk') { change = `${e.nm ? e.nm + ' · ' : ''}${at(e.date, e.time)} 보강 ${e.to ? e.x ? '불참 · 1회 씀' : '참석 · 1회 차감' : '차감 되돌림'}`; if (!e.to) kind = '되돌림'; }
   else if (ev === 'gabs') { const N = { '': '참석', mk: '결석(보강 대기)', cut: '불참(1회 차감)' }; change = `${at(e.date, e.time)} ${N[e.from || '']} → ${N[e.to || '']}`; if (e.via === 'undo') kind = '되돌림'; }
   else if (ev === 'gbase') change = '남은 횟수 직접 고침';
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;

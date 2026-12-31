@@ -1,23 +1,24 @@
 // 매치업 — 휴강 규칙 계산 (docs/spec/rule.md). 화면·네트워크 없이 계산만 한다 (tests/rule.test.mjs)
 // 규칙은 코치님이 "확인하고 시작"을 눌러야 켜진다(S.rule.at). 켜기 전부터 있던 회원은 켠 뒤에 결제한 회차부터 적용한다.
 // 횟수를 바꾸는 일은 여기서 하지 않는다. 횟수는 늘 logic.js 계산 그대로다.
-import { inCur, HELD, ymd, isGm, gPid, gPays, gLeft, isEnd, openPrepays, unpaid, startPay, mkOf, needMk } from './logic.js';
+import { inCur, HELD, ymd, isGm, gPid, gPays, gLeft, gPend, gBooked, gCame, gfR, gfWait, rec, isEnd, openPrepays, unpaid, startPay, mkOf, needMk } from './logic.js';
 import { priceOf, sameTeam } from './team.js';
 const memOf = (S, id) => S.members.find(x => x.id === id);
 
+// gn: 그룹 휴강 보강 최소 인원
 // mk: 회차당 보강 횟수, pre: 다음 결제일 며칠 전까지, last: 회차 마지막 레슨은 다음 결제일 뒤 며칠까지, gmk: 그룹 회원 사정 불참도 보강하는지
 export const DEF = {
-  mk: 1, pre: 1, last: 7, gmk: false, wd: 3,   // wd: 날씨 등으로 쉰 뒤 보강을 원하는지 답을 기다리는 날 수
+  mk: 1, pre: 1, last: 7, gmk: false, gn: 3, wd: 3,   // wd: 날씨 등으로 쉰 뒤 보강을 원하는지 답을 기다리는 날 수
   txt: '개인 사정으로 못 오시는 레슨은 결제 회차마다 정해진 횟수만 보강할 수 있어요. 시간 변경도 보강 1회로 세요.',
   gtxt: '그룹레슨은 개인 사정으로 불참 시 보강 없이 1회 차감됩니다.',
 };
 const num = (v, d, max) => { const n = Math.round(+v); return v === '' || v == null || !Number.isFinite(n) || n < 0 ? d : Math.min(n, max); };
-export const clean = v => ({ mk: num(v.mk, DEF.mk, 9), pre: num(v.pre, DEF.pre, 30), last: num(v.last, DEF.last, 60), gmk: !!v.gmk, wd: num(v.wd, DEF.wd, 14), txt: String(v.txt || '').trim().slice(0, 200) || DEF.txt, gtxt: String(v.gtxt || '').trim().slice(0, 200) || DEF.gtxt });
+export const clean = v => ({ mk: num(v.mk, DEF.mk, 9), pre: num(v.pre, DEF.pre, 30), last: num(v.last, DEF.last, 60), gmk: !!v.gmk, gn: Math.max(1, num(v.gn, DEF.gn, 20)), wd: num(v.wd, DEF.wd, 14), txt: String(v.txt || '').trim().slice(0, 200) || DEF.txt, gtxt: String(v.gtxt || '').trim().slice(0, 200) || DEF.gtxt });
 export const ruleOf = S => S.rule?.at ? { ...DEF, ...S.rule } : null;
 // 규칙을 켜거나 고친다. was: 켤 때 이미 있던 회원·반원 (고칠 때는 그대로 둔다)
 export function setRule(S, v, now = Date.now()) {
   const o = S.rule?.at ? S.rule : null;
-  S.rule = { ...clean(v), at: o?.at || now, ot: o?.ot || now, was: o?.was || [...S.members.map(m => m.id), ...(S.groups || []).flatMap(g => (g.people || []).map(p => 'g:' + g.id + ':' + gPid(g, p)))] };
+  S.rule = { ...clean(v), at: o?.at || now, ot: o?.ot || now, gt: o?.gt || now, was: o?.was || [...S.members.map(m => m.id), ...(S.groups || []).flatMap(g => (g.people || []).map(p => 'g:' + g.id + ':' + gPid(g, p)))] };
   return S.rule;
 }
 
@@ -187,21 +188,136 @@ export function gOn(S, g, p, date) {
 }
 // 회원 사정 불참을 어떻게 셀지: 'cut' 보강 없이 1회 차감 | 'mk' 보강 대기
 export const gHow = (S, g, p, date) => gOn(S, g, p, date) && !ruleOf(S).gmk ? 'cut' : 'mk';
+
+// ---------- 그룹 휴강: 희망자 보강 / 휴강 할인 (docs/spec/goff.md) ----------
+// 확정(goffDo)하기 전에는 횟수도 금액도 바뀌지 않는다
+export const gfOn = S => !!ruleOf(S)?.gt;
+const gfOpen = l => l.status === 'off' && !isGm(l) && !!l.gf && !l.gf.done;
+const grpOf = (S, id) => (S.groups || []).find(x => x.id === id), manOf = (g, k) => (g?.people || []).find(p => gPid(g, p) === k);
+// 휴강 처리하기 전에 물어본다: 새 방식으로 답을 받을 반원 pid (없으면 예전 방식)
+export function goffWho(S, l) {
+  const g = l.gid && !isGm(l) && gfOn(S) && grpOf(S, l.gid); if (!g || g.end) return [];
+  return (g.people || []).filter(p => !p.out && gHere(p, l.date) && gOn(S, g, p, l.date)).map(p => gPid(g, p));
+}
+export function markGoff(S, l, who, today, now = Date.now()) { if (l.status === 'off' && who.length) l.gf = { by: addDays(today, ruleOf(S).wd), t: now, who, a: {} }; }
+export function setGWant(l, k, w, s, now = Date.now()) { l.gf = { ...l.gf, a: { ...l.gf.a, [k]: { w, t: now, s } } }; }
+const liveOf = (S, l) => { const g = grpOf(S, l.gid); return l.gf.who.map(k => ({ k, p: manOf(g, k) })).filter(x => x.p); };
+// '' 새 방식이 아님 | 'wait' 답 기다림 | 'ready' 기한이 지났거나 모두 답함 → 코치가 확정 | 'done' 확정함
+export function goffState(S, l, today) {
+  if (l.status !== 'off' || isGm(l) || !l.gf) return ''; if (l.gf.done) return 'done';
+  return today > l.gf.by || liveOf(S, l).every(({ k, p }) => p.out || l.gf.a[k]?.w) ? 'ready' : 'wait';
+}
+const paidF = x => (+x.amt || 0) + (x.gd || []).reduce((a, y) => a + y.amt, 0);   // 휴강 할인을 빼기 전 금액
+// 그 수업이 든 회차의 1회 값 (10원 단위). 산 순서대로 채워 몇 번째 결제에 들었는지 본다. 금액을 모르면 amt: null
+export function goffUnit(S, g, p, l) {
+  const k = gPid(g, p), at = d => S.lessons.filter(x => x.gid === g.id && x.date < d), b = at(l.date);
+  const mk = b.filter(x => gfR(x, k) === 'mk').length, gm = b.filter(x => isGm(x) && (gCame(x).includes(k) || (x.status === 'ok' && (x.gx || []).includes(k)))).length;
+  const pos = (+p.base || 0) + (p.mk || []).filter(d => d < l.date).length + Math.max(0, gm - mk)
+    + b.filter(x => !isGm(x) && gHere(p, x.date) && (x.status === 'ok' || x.status === 'plan' ? !absOf(p, x.date) || cutOf(p, x.date) : x.status === 'off' && x.gf?.who.includes(k))).length;
+  const ps = gPays(S, g, p).filter(x => +x.c > 0).map((x, i) => [x, i]).sort((a, c) => a[0].date < c[0].date ? -1 : a[0].date > c[0].date ? 1 : a[1] - c[1]).map(x => x[0]);
+  let n = +(p.total ?? 4) || 0; if (pos < n) return { amt: null, base: 0, c: 0, ...guess(S, ps) };   // 결제 기록이 없는 처음 횟수
+  for (const x of ps) { n += +x.c; if (pos < n) { const f = paidF(x); return f > 0 ? { amt: r10(f / x.c), base: f, c: +x.c } : { amt: null, base: 0, c: +x.c, ...guess(S, ps) }; } }
+  const q = guess(S, ps); return { amt: q.hint, base: 0, c: 0, ...q, next: true };                  // 아직 결제하지 않은 회차의 수업
+}
+const r10 = v => Math.round(v / 10) * 10;
+const guess = (S, ps) => { const z = ps.at(-1), q = S.products.find(x => x.k === z?.plan) || S.products.find(x => x.type === 'group'), f = q ? +q.f : z ? paidF(z) : 0, c = +(q?.c || z?.c) || 0; return { hint: f > 0 && c > 0 ? r10(f / c) : null }; };
+// 확정하면 어떻게 될지. rows: [{ k, p, w, to: 'mk'|'dc', amt(null = 모름), hint }]
+export function goffPlan(S, l, today) {
+  const g = grpOf(S, l.gid), min = ruleOf(S)?.gn || DEF.gn, L0 = liveOf(S, l), yes = L0.filter(({ k, p }) => !p.out && l.gf.a[k]?.w === 'y').length;
+  return { yes, min, ok: yes >= min, rows: L0.map(({ k, p }) => { const w = l.gf.a[k]?.w || '', u = goffUnit(S, g, p, l); return { k, p, w, to: yes >= min && w === 'y' && !p.out ? 'mk' : 'dc', amt: u.amt, hint: u.hint ?? null, next: u.next }; }) };
+}
+// 확정한다. r: { pid: 'mk' | 할인액 }. 반원마다 남은 횟수가 어떻게 바뀌었는지 기록한다. 바꿀 수 없으면 false
+export function goffDo(S, l, r, opts = {}) {
+  if (!gfOpen(l)) return false; const now = opts.now ?? Date.now(), g = grpOf(S, l.gid), ls = liveOf(S, l);
+  if (!ls.length || ls.some(({ k }) => r[k] !== 'mk' && !(Number.isInteger(r[k]) && r[k] >= 0))) return false;
+  const l0 = ls.map(({ p }) => gLeft(S, g, p)); l.gf = { ...l.gf, done: now, r: Object.fromEntries(ls.map(({ k }) => [k, r[k]])) };
+  ls.forEach(({ k, p }, i) => rec(S, { t: now, ev: 'goff', gid: g.id, pid: k, lid: l.id, date: l.date, time: l.time, to: r[k] === 'mk' ? 'mk' : 'dc', amt: r[k] === 'mk' ? undefined : r[k], via: opts.via, l0: l0[i], l1: gLeft(S, g, p) }));
+  return true;
+}
+const usedGd = (S, gid, pid, lid) => S.payments.some(x => x.gid === gid && x.pid === pid && (x.gd || []).some(y => y.lid === lid));
+// 확정한 휴강을 바꾸면 안 되는 까닭: 'pay' 재등록에서 이미 뺌 | 'z' 이미 돌려드림 | 'mk' 보강을 이미 함 | 'book' 보강을 잡아 둠 | '' 바꿔도 됨
+export function goffLock(S, l) {
+  if (l.status !== 'off' || !l.gf?.done) return ''; const g = grpOf(S, l.gid); if (!g) return '';
+  for (const { k, p } of liveOf(S, l)) {
+    if (usedGd(S, l.gid, k, l.id)) return 'pay'; if (l.gf.z?.[k]) return 'z';
+    if (l.gf.r?.[k] === 'mk') { if (gfWait(S, g, p) < 1) return 'mk'; if (gPend(S, g, p) - 1 < gBooked(S, g, p).length) return 'book'; }
+  }
+  return '';
+}
+export function goffUndo(S, l, opts = {}) {
+  if (!l.gf?.done || goffLock(S, l)) return false; const now = opts.now ?? Date.now(), g = grpOf(S, l.gid), ls = liveOf(S, l), l0 = ls.map(({ p }) => gLeft(S, g, p));
+  const { done, r, z, ...o } = l.gf; l.gf = o;
+  ls.forEach(({ k, p }, i) => rec(S, { t: now, ev: 'goff', gid: g.id, pid: k, lid: l.id, date: l.date, time: l.time, to: '', via: opts.via, l0: l0[i], l1: gLeft(S, g, p) }));
+  return true;
+}
+// 아직 빼 드리지 않은 휴강 할인 (오래된 것부터). 어느 결제의 gd에도, 돌려드린 것(z)에도 없는 것
+export function gDcs(S, g, p) {
+  const k = gPid(g, p);
+  return S.lessons.filter(l => l.gid === g.id && gfR(l, k) > 0 && !l.gf.z?.[k] && !usedGd(S, g.id, k, l.id)).sort((a, b) => a.date < b.date ? -1 : 1).map(l => ({ lid: l.id, d: l.date, amt: l.gf.r[k] }));
+}
+// 기본 금액 f에서 뺄 수 있는 할인 (넘치는 것은 다음에)
+export const gFit = (ds, f) => { let n = 0; return ds.filter(x => n + x.amt <= f && (n += x.amt, true)); };
+export const gSum = ds => ds.reduce((a, x) => a + x.amt, 0);
+// 다음 결제 칸: { amt: 낼 금액, f: 기본 금액, dc: 할인 합계, ds: 휴강 날짜 } (할인이 없으면 amt만)
+export function gNext(S, g, p) {
+  const u = gPays(S, g, p).find(x => x.un), f = u ? paidF(u) : gPayAmt(S, g, p), ds = u ? u.gd || [] : gFit(gDcs(S, g, p), f), dc = gSum(ds);
+  return dc ? { amt: f - dc, f, dc, ds: ds.map(x => x.d) } : { amt: u ? gPayAmt(S, g, p) : f };
+}
+// 반을 떠난 분께 돌려드릴 휴강 할인. 받은 결제보다 더 쓴 횟수만큼은 아직 돈을 받지 않은 회차라 돌려드릴 것이 없다(나중 것부터 뺀다)
+export function gOwe(S, g, p) { const ds = gDcs(S, g, p), n = gLeft(S, g, p) - gPays(S, g, p).reduce((a, x) => a + (x.un ? +x.c || 0 : 0), 0); return n < 0 ? ds.slice(0, Math.max(0, ds.length + n)) : ds; }
+export const gSettle = S => (S.groups || []).flatMap(g => (g.people || []).filter(p => p.out || g.end).map(p => ({ g, p, ds: gOwe(S, g, p) })).filter(x => x.ds.length));
+// 반을 떠난 분의 아직 받지 않은 결제 예정 중 휴강 할인을 뺀 것: 지워야 그 할인이 정산 필요로 돌아온다
+export const gUnOut = S => (S.groups || []).flatMap(g => (g.people || []).filter(p => p.out || g.end).flatMap(p => gPays(S, g, p).filter(x => x.un && x.gd?.length).map(x => ({ g, p, x }))));
+export function setGz(S, l, k, day, opts = {}) {
+  if (!(gfR(l, k) > 0) || !!l.gf.z?.[k] === !!day) return false; const z = { ...l.gf.z }; if (day) z[k] = day; else delete z[k];
+  const o = { ...l.gf }; if (Object.keys(z).length) o.z = z; else delete o.z; l.gf = o;
+  rec(S, { t: opts.now ?? Date.now(), ev: 'gfz', gid: l.gid, pid: k, lid: l.id, date: l.date, time: l.time, amt: l.gf.r[k], to: day ? 1 : 0, via: opts.via }); return true;
+}
+// 두 기기가 따로 고쳐 어긋난 것: 결제에서 할인을 뺐는데 그 휴강이 할인으로 정해져 있지 않거나, 같은 할인을 두 번 뺀 결제
+export function gOdd(S) {
+  const seen = new Set();
+  return S.payments.filter(x => x.gid && x.gd?.length && x.gd.some(y => { const l = S.lessons.find(z => z.id === y.lid), id = x.gid + '|' + x.pid + '|' + y.lid, dup = seen.has(id); seen.add(id); return dup || !l || gfR(l, x.pid) !== y.amt || l.gf.z?.[x.pid]; }));
+}
+// 회원이 남긴 답을 옮긴다 (listOffs 결과 중 반원 것). 바뀐 것 [{ l, p, w }]
+export function takeGoffs(S, list) {
+  const out = [];
+  for (const a of list) {
+    const l = S.lessons.find(x => x.id === a.lid); if (!l?.gid || !gfOpen(l) || l.date !== a.d || !['y', 'n'].includes(a.w)) continue;
+    const g = grpOf(S, l.gid), x = liveOf(S, l).find(y => gKey(g, y.p) === a.mid), t = Date.parse(a.at); if (!x || !(t > Math.max(l.gf.t || 0, l.gf.a[x.k]?.t || 0))) continue;
+    const same = l.gf.a[x.k]?.w === a.w; setGWant(l, x.k, a.w, 'm', t); if (!same) out.push({ l, p: x.p, w: a.w });
+  }
+  return out;
+}
+// 반원 첫 화면에 보일 휴강 (member-share.js가 씀). 다른 반원의 답이나 인원수는 넣지 않는다
+export function goffViewOf(S, g, p, today) {
+  if (!gfOn(S)) return []; const nx = gPays(S, g, p).some(x => x.un);   // 결제 예정을 이미 적어 두었으면 할인은 그다음 결제에서
+  const k = gPid(g, p), mine = S.lessons.filter(l => l.gid === g.id && l.status === 'off' && !isGm(l) && l.gf?.who.includes(k)).sort((a, b) => a.date + a.time < b.date + b.time ? -1 : 1);
+  const mks = mine.filter(l => gfR(l, k) === 'mk'), d0 = mks.length ? ymd(new Date(Math.min(...mks.map(l => l.gf.done)))) : '', open = new Set(gDcs(S, g, p).map(x => x.lid));
+  const gms = S.lessons.filter(l => l.gid === g.id && isGm(l) && l.date >= d0 && (l.status === 'plan' ? l.who.includes(k) : gCame(l).includes(k) || (l.status === 'ok' && (l.gx || []).includes(k)))).sort((a, b) => a.date + a.time < b.date + b.time ? -1 : 1);
+  return mine.reverse().map(l => {
+    const r = gfR(l, k), a = l.gf.a[k], m = r === 'mk' ? gms[mks.indexOf(l)] : null, st = !l.gf.done ? 'wait' : r === 'mk' ? m ? 'mk' : 'want' : 'dc', u = st === 'wait' ? goffUnit(S, g, p, l).amt : null;
+    return { on: st === 'wait' || st === 'want' || (st === 'dc' ? open.has(l.id) : m.date >= addDays(today, -14)), x: { g: true, id: String(l.id), d: l.date, t: l.time, st, ...(nx && (st === 'wait' || st === 'dc') ? { nx: true } : {}), w: a?.w || '', wt: a?.t || l.gf.t || 0, by: l.gf.by, ask: st === 'wait' && today <= l.gf.by, min: ruleOf(S).gn, ...(u ? { ea: u } : {}), ...(st === 'dc' ? { amt: r } : {}), ...(m ? { mt: { d: m.date, t: m.time } } : {}) } };
+  }).filter(y => y.on && !(y.x.st === 'dc' && !(y.x.amt > 0))).slice(0, 6).map(y => y.x);
+}
 export function gPayDay(S, g, p, today) {
   const u = gPays(S, g, p).filter(x => x.un && x.dueOn).map(x => x.dueOn).sort()[0]; if (u) return u;
-  const n = Math.max(0, gLeft(S, g, p)), k = gPid(g, p);
-  const ds = S.lessons.filter(l => l.gid === g.id && l.status === 'plan' && (isGm(l) ? l.who.includes(k) : gHere(p, l.date) && (!absOf(p, l.date) || cutOf(p, l.date)))).map(l => l.date).sort();
+  // 휴강 답을 기다리거나 휴강 보강이 남은 것은 이미 지난 회차 자리라 다음 결제일을 뒤로 미루지 않는다
+  const k = gPid(g, p), fw = gfWait(S, g, p), hold = fw + S.lessons.filter(l => l.gid === g.id && gfOpen(l) && l.gf.who.includes(k)).length;
+  // 아직 오지 않은 날짜를 미리 휴강한 것은 지난 자리가 아니다: 남은 수업 사이에 제자리를 둔다
+  const f0 = gfOn(S) && S.lessons.filter(l => l.gid === g.id && !isGm(l) && l.status === 'plan').map(l => l.date).sort()[0], fut = f0 ? S.lessons.filter(l => l.gid === g.id && !isGm(l) && l.status === 'off' && l.date > f0 && l.gf?.who.includes(k)).map(l => l.date) : [];
+  const n = Math.max(0, gLeft(S, g, p) - hold + fut.length), bk = gfOn(S) ? gBooked(S, g, p).sort((a, b) => a.date + a.time < b.date + b.time ? -1 : 1) : [], skip = new Set(bk.slice(0, fw + Math.max(0, bk.length - gPend(S, g, p))));   // 두 기기에서 겹쳐 잡았거나 휴강이 되돌려져 남은 보강도 뺀다
+  const ds = S.lessons.filter(l => !skip.has(l)).filter(l => l.gid === g.id && l.status === 'plan' && (isGm(l) ? l.who.includes(k) : gHere(p, l.date) && (!absOf(p, l.date) || cutOf(p, l.date)))).map(l => l.date).concat(fut).sort();
   if (ds.length <= n) {
     const sl = (S.slots || []).filter(s => s.gid === g.id), last = (S.gen || []).slice().sort().at(-1); let d = today;
     if (last) { const [y, m] = last.split('-').map(Number), x = ymd(new Date(y, m, 1)); if (x > d) d = x; }
     if (sl.length && !g.end && !p.out) for (let i = 0; i < 500 && ds.length <= n; i++, d = addDays(d, 1)) for (const s of sl) if (s.day === wd(d) && !(s.skip || []).includes(d)) ds.push(d);
   }
-  return ds[n] || '';
+  let i = n; while (fut.includes(ds[i])) i++; return ds[i] || '';
 }
 export function gPayAmt(S, g, p) {
   const ps = gPays(S, g, p), u = ps.find(x => x.un); if (u) return Math.round(+u.amt || 0);
   const z = ps.filter(x => +x.c > 0).sort((a, b) => a.date < b.date ? -1 : 1).at(-1), q = S.products.find(x => x.k === z?.plan) || S.products.find(x => x.type === 'group');
-  return Math.round(+(q?.f ?? z?.amt) || 0);
+  return Math.round(+(q?.f ?? (z && paidF(z))) || 0);
 }
 
 // ---------- 회원 화면에 보낼 칸 (member-share.js가 씀) ----------
@@ -216,5 +332,5 @@ export function viewOf(S, m, today) {
 export function gViewOf(S, g, p, today) {
   const R = ruleOf(S); if (!R) return null; const r = {};
   for (const l of S.lessons) if (l.gid === g.id && !isGm(l) && l.status === 'plan' && l.date >= today && gHere(p, l.date) && !absOf(p, l.date) && gOn(S, g, p, l.date)) r[l.id] = { g: 1, ...(R.gmk ? { mk: 1 } : {}) };
-  return { pay: { d: gPayDay(S, g, p, today), amt: gPayAmt(S, g, p), done: false }, txt: R.gmk ? '개인 사정으로 못 오시면 보강 대기에 들어가요.' : R.gtxt, r };
+  return { pay: { d: gPayDay(S, g, p, today), ...gNext(S, g, p), done: false }, txt: R.gmk ? '개인 사정으로 못 오시면 보강 대기에 들어가요.' : R.gtxt, r };
 }
