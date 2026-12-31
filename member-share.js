@@ -4,6 +4,7 @@
 
 import { leftOf, inCur, isEnd, numOf, rnState, mkOf, mkFrom, gPid, gPays, gLeft, gCame, isGm } from './logic.js';
 import { urlOf } from './clip.js';
+import * as RL from './rule.js';
 
 const at = l => l.date + l.time;
 const asc = (a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0;
@@ -34,17 +35,21 @@ function rnOut(S, m, today) {
 // 휴강과 보강 짝 (docs/spec/stage4a.md). mf: 보강 레슨의 원래 휴강한 날, mt: 휴강한 레슨에 잡힌 보강 { d, t }. 짝이 없으면 칸도 없다. 휴강 사유는 보내지 않는다
 const mfOf = (S, l) => { const x = mkFrom(S, l); return x ? { mf: x.date } : {}; };
 const mtOf = (S, l) => { const x = mkOf(S, l); return x ? { mt: { d: x.date, t: x.time } } : {}; };
-export function buildView(S, m, { notesFrom, today, req, cmt, hol, rn }) {
+// 휴강 규칙 (docs/spec/rule.md). rl: 서버 준비가 됐을 때만 true. 계산은 rule.js 값을 그대로 옮긴다. 규칙을 켜지 않았으면 V가 null이라 내용이 전과 똑같다
+//   pay: 다음 결제 { d, amt, done }, rtx: 규정 문구, rl: 이번 회차 남은 보강 { n, left, by }, next[i].r: 그 레슨의 규칙(없으면 예전 방식), cut: 회원 사정으로 1회 차감
+const ruleOut = V => V ? { pay: V.pay, rtx: String(V.txt || ''), ...(V.rl ? { rl: V.rl } : {}) } : {};
+export function buildView(S, m, { notesFrom, today, req, cmt, hol, rn, rl }) {
   if (!m || isEnd(m)) return null;
+  const V = rl ? RL.viewOf(S, m, today) : null;
   const mine = S.lessons.filter(l => l.mid === m.id);
   const total = +m.total || 0, left = leftOf(S, m), rv = rn ? rnOut(S, m, today) : null;
   return {
-    v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), ...(hol ? { hol: true } : {}), ...(rv ? { rn: rv } : {}), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
+    v: 1, ...(req ? { req: true } : {}), ...(cmt ? { cmt: true } : {}), ...(hol ? { hol: true } : {}), ...(rv ? { rn: rv } : {}), ...ruleOut(V), name: String(m.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''),
     total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12)
-      .map(l => { const h = hol ? holOf(l) : null; return { ...(req || h ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup', ...mfOf(S, l), ...(h ? { h } : {}) }; }),
+      .map(l => { const h = hol ? holOf(l) : null, r = V?.r?.[l.id]; return { ...(req || h || r ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 30, mk: l.kind === 'makeup', ...mfOf(S, l), ...(h ? { h } : {}), ...(r ? { r } : {}) }; }),
     past: mine.filter(l => l.status !== 'plan' && inCur(m, l)).sort(asc).reverse().slice(0, 60)
-      .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup', ...mfOf(S, l), ...mtOf(S, l) })),
+      .map(l => ({ d: l.date, t: l.time, st: l.status, n: ['ok', 'noshow'].includes(l.status) ? numOf(S, m, l) : null, mk: l.kind === 'makeup', ...mfOf(S, l), ...mtOf(S, l), ...(V && l.status === 'noshow' && l.why === '회원' ? { cut: true } : {}) })),
     notes: !notesFrom ? [] : (m.notes || []).filter(n => n.d >= notesFrom).filter((n, i, a) => i >= a.length - 30 || pinned(n, today)).reverse()
       .map(n => ({ ...(cmt ? { k: noteRef(n) } : {}), ...(pinned(n, today) ? { pin: true } : {}), d: n.d, t: String(n.t || ''), v: /^https:\/\//.test(n.v || '') ? n.v : '', ...(urlOf(n, today) ? { c: urlOf(n, today), cx: n.c.x } : {}) })),
   };
@@ -63,16 +68,18 @@ export function findWho(S, mid) {
 // 연락처, 다른 반원의 이름·인원수, 금액, 휴강 사유는 보내지 않는다. 변경 신청·공휴일·재등록·댓글 표시도 없어 회원 화면에 그 버튼이 나오지 않는다
 // total: 가장 최근에 등록한 횟수 (남은 횟수는 여러 번 등록한 것이 이어져서 이보다 많을 수 있다)
 // st: 'ok' 참석 | 'abs' 결석 | 'off' 휴강. 앞으로의 수업에 결석을 미리 적어 두었으면 abs: true
-export function buildGView(S, g, p, { today }) {
+// rl이 있으면 다음 결제·규정과, 불참 신청을 받을 수업의 id·r을 더 보낸다. cut: 보강 없이 1회 차감하는 불참
+export function buildGView(S, g, p, { today, rl }) {
   if (!g || !p || g.end || p.out) return null;
+  const V = rl ? RL.gViewOf(S, g, p, today) : null, cut = d => V && (p.cut || []).includes(d) ? { cut: true } : {};
   const id = gPid(g, p), away = d => (p.outs || []).some(([a, b]) => b && d >= a && d < b), abs = d => (p.abs || []).includes(d);   // away: 반에서 빠져 있던 기간 (logic.js gAway와 같게)
   const mine = S.lessons.filter(l => l.gid === g.id && (isGm(l) ? l.who.includes(id) : l.date >= (p.since || '') && !away(l.date)));
   const st = l => l.status !== 'ok' ? 'off' : (isGm(l) ? gCame(l).includes(id) : !abs(l.date)) ? 'ok' : 'abs';
   const last = gPays(S, g, p).filter(x => +x.c > 0).reduce((a, x) => !a || x.date >= a.date ? x : a, null), total = last ? +last.c : +(p.total ?? 4) || 0, left = Math.max(0, gLeft(S, g, p));
   return {
-    v: 1, grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
-    next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12).map(l => ({ d: l.date, t: l.time, dur: +l.dur || 50, mk: isGm(l), ...(!isGm(l) && abs(l.date) ? { abs: true } : {}) })),
-    past: mine.filter(l => l.status !== 'plan').sort(asc).reverse().slice(0, 60).map(l => ({ d: l.date, t: l.time, st: st(l), n: null, mk: isGm(l) })),
+    v: 1, ...ruleOut(V), grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
+    next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12).map(l => { const r = V?.r?.[l.id]; return { ...(r ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 50, mk: isGm(l), ...(!isGm(l) && abs(l.date) ? { abs: true, ...cut(l.date) } : {}), ...(r ? { r } : {}) }; }),
+    past: mine.filter(l => l.status !== 'plan').sort(asc).reverse().slice(0, 60).map(l => ({ d: l.date, t: l.time, st: st(l), n: null, mk: isGm(l), ...(!isGm(l) && st(l) === 'abs' ? cut(l.date) : {}) })),
     notes: [],
   };
 }
@@ -80,10 +87,10 @@ export function buildGView(S, g, p, { today }) {
 // 서버는 한 명이라도 10만 자를 넘으면 전체를 거절한다. 서버가 세는 글자에는 , 와 : 뒤의 빈칸도 들어가므로 넉넉히 센다
 const tooBig = d => { const j = JSON.stringify(d); return j.length + (j.match(/[,:]/g) || []).length > 100000; };
 // 한 명의 내용이 너무 크거나 만들다 오류가 나면 그 사람만 건너뛴다(화면은 지난번 내용 그대로). 다른 사람 것은 그대로 올라간다
-export const buildItems = (S, links, today, req, cmt, hol, rn) => links.flatMap(k => {
+export const buildItems = (S, links, today, req, cmt, hol, rn, rl) => links.flatMap(k => {
   try {
     const w = findWho(S, k.mid); if (!w) return [];
-    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn }) : buildGView(S, w.g, w.p, { today });
+    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn, rl }) : buildGView(S, w.g, w.p, { today, rl });
     return tooBig(data) ? [] : [{ mid: k.mid, data }];
   } catch (e) { return []; }
 });
@@ -101,22 +108,29 @@ export const resetPin = (sb, mid) => rpc(sb, 'mv_reset_pin', { p_mid: mid });
 export const cutLink = (sb, mid) => rpc(sb, 'mv_cut', { p_mid: mid });
 // 반원 링크를 만들 수 있는지 (supabase-member-group.sql). SQL 실행 전이면 false, 연결 오류면 던진다(나중에 다시 묻기)
 export const groupReady = async sb => { try { return (await rpc(sb, 'mv_group_ready')) === true; } catch (e) { if (e.code === 'NO_SQL') return false; throw e; } };
+// 휴강 규칙을 회원 화면에 보내도 되는지 (supabase-member-rule.sql). SQL 실행 전이면 false, 연결 오류면 던진다
+export const ruleReady = async sb => { try { return (await rpc(sb, 'mv_rule_ready')) === true; } catch (e) { if (e.code === 'NO_SQL') return false; throw e; } };
 export const linkUrl = (token, base) => new URL('member.html', base).href + '#' + token;
 export const inviteText = (S, m, url) => `${m.name}님, 남은 레슨과 다음 레슨을 볼 수 있는 화면이에요 🎾\n${url}\n처음 열 때 숫자 6자리 비밀번호를 정해 주세요. 본인만 보는 링크이니 다른 분께 전달하지 말아 주세요.`;
 
 // 저장(save_coach_state)이 성공한 직후에만 부른다. snap: 방금 저장한 내용, version: 그때 받은 버전
 // 돌려주는 값: 바뀐 회원 수, -1(그사이 버전이 바뀜 → 다음 저장 때 다시)
-export async function pushViews(sb, snap, version, today, req, cmt, hol, rn) {
+export async function pushViews(sb, snap, version, today, req, cmt, hol, rn, rl) {
   const links = await listLinks(sb);
   if (!links.length) return 0;
-  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol, rn) });
+  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol, rn, rl) });
 }
 
 // ---------- 레슨 변경 신청 (supabase-member-request.sql) ----------
-// [{ id, mid, kind: 'move'|'off', lid, d, t, wants: [{d,t}], memo, st: 'wait'|'ok'|'no'|'cancel', pick, reply, at, doneAt }]
+// kind 'abs': 그룹 반원의 불참 신청(mid는 'g:반:반원'). ack: 회원이 확인한 규정 { r, rtx } 또는 null, ackAt: 확인한 시각(서버 시계) — supabase-member-rule.sql을 실행한 뒤에만 온다
+// [{ id, mid, kind: 'move'|'off'|'abs', lid, d, t, wants: [{d,t}], memo, st: 'wait'|'ok'|'no'|'cancel', pick, reply, at, doneAt, ack, ackAt }]
 export const listRequests = sb => rpc(sb, 'mv_req_list');
 // 신청한 레슨이 지금도 그대로인가: 'ready' | 'changed'(그사이 옮김) | 'done'(이미 처리함) | 'gone'(지움)
 export function requestState(S, r) {
+  if (r.kind === 'abs') {                          // 그룹: 레슨은 반의 것이고, 이미 불참으로 적었으면 처리한 것
+    const w = findWho(S, r.mid), l = w?.g && !w.g.end && !w.p.out && S.lessons.find(x => x.id === r.lid && x.gid === w.g.id && !isGm(x)); if (!l) return 'gone';
+    return (l.status && l.status !== 'plan') || (w.p.abs || []).includes(l.date) ? 'done' : l.date === r.d && l.time === r.t ? 'ready' : 'changed';
+  }
   const l = S.lessons.find(x => x.id === r.lid && x.mid === r.mid);
   if (!l) return 'gone';
   if (l.status && l.status !== 'plan') return 'done';

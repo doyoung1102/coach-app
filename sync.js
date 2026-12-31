@@ -3,7 +3,7 @@
 // 원칙: 기록(hist)은 절대 잃지 않는다. 돈과 직결된 내용(같은 회원의 등록·결제·레슨 처리)이 양쪽에서 다르게 바뀌면
 //       마음대로 고르지 않고 충돌로 돌려준다. 이름·전화번호를 console에 찍지 않는다.
 
-import { leftRaw, startRenew, applyStatus, autoStartFor, gPid, gLeft, isEnd, HELD, isGm, gCame, gmNames, gPend, gBooked } from './logic.js';
+import { leftRaw, startRenew, applyStatus, dropMr, cutMiss, autoStartFor, gPid, gLeft, isEnd, HELD, isGm, gCame, gmNames, gPend, gBooked } from './logic.js';
 import { mergeCt, mergeAgain } from './again.js';
 
 // 데이터에 붙는 동기화 칸 (내용 비교에서 뺀다)
@@ -247,9 +247,10 @@ export function merge(base, mine, theirs, opts = {}) {
         else { side = 'theirs'; addConf(ownerKey(t), 'edit', id); }
         if (side === 'mine' || side === 'theirs') won.set(id, side);
       }
-      const out = fieldsOf(b, m, t, ['status', 'why', 'at', 'here']);
+      const out = fieldsOf(b, m, t, ['status', 'why', 'at', 'here', 'chg']);
       const src = side === 'mine' ? m : side === 'theirs' ? t : side === 'both' ? t : (b || t);
-      for (const k of ['status', 'why', 'here']) if (src[k] !== undefined) out[k] = src[k];
+      for (const k of ['status', 'why', 'here', 'chg']) if (src[k] !== undefined) out[k] = src[k];
+      if (src.mr && (side === 'mine' || side === 'theirs')) out.mr = clone(src.mr); if (out.status !== 'miss') dropMr(out);   // 회원 사정 표시는 휴강을 정한 쪽을 따른다
       const at = side === 'both' ? [m.at, t.at].filter(x => x != null).sort((x, y) => x - y)[0] : side === 'none' ? field(b?.at, m.at, t.at) : src.at;
       if (at != null) out.at = at;
       lessons.push(out);
@@ -540,7 +541,7 @@ export function merge(base, mine, theirs, opts = {}) {
 // 기준본의 그 회원에서 시작해, 양쪽에서 새로 생긴 기록(prepay·renew·st)을 시각 순서로 logic.js 함수로 다시 적용한다.
 // 안전장치: 한쪽 기록만 다시 적용했을 때 그쪽 실제 상태(등록 칸·결제·레슨 처리·pre)가 그대로 나와야 한다. 아니면 null(충돌로 묻기).
 // 자동 시작 여부를 알 수 없는 경우(다른 쪽 선결제로 이 레슨에서 자동 시작이 됐을 수도)도 null.
-const RP_FIELDS = ['status', 'why', 'at', 'num', 'pre', 'mkId'];
+const RP_FIELDS = ['status', 'why', 'at', 'num', 'pre', 'mkId', 'chg'];
 const RP_ORDER = { prepay: 0, renew: 1, settle: 2, st: 3 };
 function replayMember({ B, M, T, mid, lessons, products }) {
   const bKeys = new Set(B.hist.map(histKey));
@@ -593,6 +594,8 @@ function replayMember({ B, M, T, mid, lessons, products }) {
       if (ev !== 'st') return null;
       const l = S.lessons.find(x => x.id === e.lid);
       if (!l || (l.status ?? 'plan') !== (e.from ?? 'plan')) return null;
+      // 회원 사정 휴강의 "횟수 차감": 그사이 새 회차가 시작됐으면 지금 회차에서 1회 (logic.js cutMiss와 같은 길)
+      if (e.to === 'noshow' && e.tw === '회원' && (e.from === 'miss' || e.from === 'off')) { cutMiss(S, l, { now: e.t, via: e.via }); continue; }
       const auto = side.hist.some(r => r.ev === 'renew' && r.auto && r.lid === e.lid && r.t === e.t);
       if (!auto && autoStartFor(S, l, e.to, '9999-12-31')) return null;   // 순서대로였다면 자동 시작됐을 수도 있음 → 묻기
       applyStatus(S, l, e.to, e.tw ?? null, { now: e.t, via: e.via });
@@ -605,7 +608,7 @@ function replayMember({ B, M, T, mid, lessons, products }) {
     const ps = a => stable(a.filter(p => p.mid === mid).sort((x, y) => String(x.id) < String(y.id) ? -1 : 1));
     if (ps(R.payments) !== ps(S.payments)) return false;
     const rl = byId(R.lessons);
-    return S.lessons.filter(l => l.mid === mid).every(l => { const r = rl.get(l.id); return r && proc(r) === proc(l) && !!r.pre === !!l.pre; });
+    return S.lessons.filter(l => l.mid === mid).every(l => { const r = rl.get(l.id); return r && proc(r) === proc(l) && !!r.pre === !!l.pre && (r.chg || '') === (l.chg || ''); });
   };
   const rx = run(ex.map(e => [e, X])), ry = run(ey.map(e => [e, Y]));
   if (!rx || !ry || !same(rx, X) || !same(ry, Y)) return null;
@@ -627,8 +630,9 @@ function mergeGroup(b, m, t, fieldsOf) {
     if (eq(a, c)) { people.push(clone(a)); continue; }
     if (!x) { hard = true; people.push(clone(c)); continue; }
     if (!eq(a.base, x.base) && !eq(c.base, x.base) && !eq(a.base, c.base)) hard = true;
-    const o = fieldsOf(x, a, c, ['abs', 'mk']);
+    const o = fieldsOf(x, a, c, ['abs', 'mk', 'cut']);
     o.abs = mergeDates(x.abs, a.abs, c.abs); o.mk = mergeDates(x.mk, a.mk, c.mk);
+    { const k = mergeDates(x.cut, a.cut, c.cut).filter(d => o.abs.includes(d)); if (k.length) o.cut = k; }   // 결석을 지웠으면 차감 표시도 함께
     people.push(o);
   }
   const g = fieldsOf(b, m, t, ['people']);
@@ -732,7 +736,7 @@ function applyBundle(data, c, X, O) {
     for (const k of ['pre', 'num']) { if (x && x[k] !== undefined) l[k] = x[k]; else delete l[k]; }
   }
 }
-function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
+function copyProc(l, x) { for (const k of ['status', 'why', 'at', 'mkId', 'here', 'chg', 'mr']) { if (x[k] !== undefined) l[k] = x[k]; else delete l[k]; } }
 
 const sideName = (X, side) => X.devName || (side === 'mine' ? '이 기기' : '다른 기기');
 const payBrief = p => ({ id: p.id, date: p.date, how: p.how, amt: p.amt, plan: p.plan, next: p.next || undefined });

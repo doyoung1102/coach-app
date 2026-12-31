@@ -165,3 +165,30 @@ test('supabase-member.sql과 supabase-member-group.sql의 같은 함수가 똑�
   const f = n => fs.readFileSync(new URL('../' + n, import.meta.url), 'utf8').replace(/\r\n/g, '\n'), a = f('supabase-member.sql'), b = f('supabase-member-group.sql'), fn = (s, n) => s.match(new RegExp(`create or replace function public\\.${n}\\([\\s\\S]*?\\$\\$;\\n`))?.[0];
   for (const n of ['mv_mids', 'mv_link', 'mv_group_ready', 'mv_push']) { assert.ok(fn(a, n), n); assert.equal(fn(a, n), fn(b, n), n); }
 });
+
+// ---------- 휴강 규칙 (docs/spec/rule.md) ----------
+import * as RL from '../rule.js';
+import { ruleReady } from '../member-share.js';
+const RUS = (on = true) => { const s = GS(); s.products = [{ k: 'p8', n: '평일 1:1 · 8회', c: 8, f: 320000, type: 'regular' }]; s.members[0].plan = 'p8'; s.members[0].due = false; s.gen = []; s.discounts = []; if (on) { RL.setRule(s, { ...RL.DEF }, 1); s.rule.was = []; } return s; }, ro = { ...opt, req: true, rl: true };
+test('휴강 규칙: rl이 꺼져 있거나 코치님이 켜기 전이면 지금과 완전히 같음', () => {
+  for (const [on, rl] of [[true, false], [true, undefined], [false, true]]) {
+    const s = RUS(on), p = RUS(false), g = x => x.groups[0]; assert.equal(JSON.stringify(buildView(s, s.members[0], { ...ro, rl })), JSON.stringify(buildView(p, p.members[0], { ...opt, req: true })));
+    for (const i of [0, 1]) assert.equal(JSON.stringify(buildGView(s, g(s), g(s).people[i], { ...opt, rl })), JSON.stringify(buildGView(p, g(p), g(p).people[i], opt)));
+  }
+});
+test('휴강 규칙: 결제·문구·남은 보강·레슨별 규칙은 rule.js 값 그대로, 남은 횟수는 그대로', () => {
+  const s = RUS(), m = s.members[0], v = buildView(s, m, ro), V = RL.viewOf(s, m, opt.today); assert.deepEqual(v.pay, V.pay); assert.equal(v.pay.amt, 320000); assert.equal(v.rtx, RL.DEF.txt); assert.deepEqual(v.rl, V.rl);
+  assert.ok(v.next.length && v.next.every(l => l.id && JSON.stringify(l.r) === JSON.stringify(V.r[l.id]))); assert.equal(v.left, buildView(s, m, opt).left); assert.ok(v.next.every(l => buildView(s, m, { ...ro, req: false }).next.some(x => x.id === l.id)));
+  assert.ok(!v.past.some(l => l.cut)); s.lessons.find(l => l.id === 'l3').why = '회원'; assert.deepEqual(buildView(s, m, ro).past.filter(l => l.cut).map(l => l.d), ['2026-12-17']); assert.ok(!JSON.stringify(buildView(s, m, opt)).includes('cut'));
+  s.rule.was = ['m1']; const o = buildView(s, m, ro); assert.ok(o.pay && !('rl' in o)); assert.ok(o.next.slice(0, 1).every(l => !l.r));   // 켤 때 있던 회원: 이번 회차는 예전 방식
+});
+test('휴강 규칙: 반원은 불참 신청할 수업만 id·r, 차감 표시, 신청 상태', () => {
+  const s = RUS(), g = s.groups[0], p = g.people[1], v = () => buildGView(s, g, p, ro); let a = v(); assert.deepEqual(a.next.map(l => [l.d, !!l.id, l.r?.g || 0, !!l.abs]), [['2026-12-26', false, 0, true], ['2026-12-28', false, 0, false], ['2027-01-02', true, 1, false]]); assert.equal(a.rtx, RL.DEF.gtxt); assert.ok(!('rl' in a) && !('req' in a));
+  p.cut = ['2026-12-26', '2026-12-12']; p.abs.push('2026-12-12'); a = v(); assert.equal(a.next[0].cut, true); assert.deepEqual(a.past.filter(l => l.cut).map(l => [l.d, l.st]), [['2026-12-12', 'abs']]);
+  const r = { kind: 'abs', mid: 'g:g1:px', lid: 'gl5', d: '2027-01-02', t: '10:00' }, st = x => requestState(s, { ...r, ...x }); assert.equal(st(), 'ready'); assert.equal(st({ t: '11:00' }), 'changed'); assert.equal(st({ lid: 'l4' }), 'gone'); assert.equal(st({ lid: 'gm2' }), 'gone'); assert.equal(st({ mid: 'g:g1:zz' }), 'gone'); p.abs.push('2027-01-02'); assert.equal(st(), 'done'); p.out = true; assert.equal(st(), 'gone');
+});
+test('휴강 규칙: buildItems·pushViews가 rl을 맨 뒤로 전하고, 준비 확인은 SQL 전이면 false', async () => {
+  const s = RUS(); let got; const sb = { rpc: async (f, a) => { if (f === 'mv_push') got = a; return { data: f === 'mv_list' ? [{ mid: 'm1' }, { mid: 'g:g1:px' }] : 1 }; } };
+  await pushViews(sb, s, 3, opt.today, true, true, true, true, true); assert.ok(got.p_items.every(x => x.data.pay && x.data.rtx)); await pushViews(sb, s, 3, opt.today, true, true, true, true); assert.ok(got.p_items.every(x => !('pay' in x.data) && !('rtx' in x.data) && !x.data.next.some(l => l.r)));
+  assert.equal(await ruleReady({ rpc: async () => ({ data: true }) }), true); assert.equal(await ruleReady({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), false); await assert.rejects(ruleReady({ rpc: async () => ({ error: { code: '' } }) }));
+});

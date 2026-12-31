@@ -23,7 +23,7 @@ let ans = null, ansGen = 0, ansBusy = '', ansErr = {};   // ans: 공휴일 답(n
 let ren, renGen = 0, renBusy = '', renErr = '';     // ren: 재등록 답 { s, ans }(undefined면 아직 못 받음, null이면 답 안 함), renBusy: 보내는 중인 답
 let pwOn = false, pwSeq = -1, pwSent = '';           // pwOn: 서버에 비밀번호 바꾸기가 준비됨, pwSent: 보냈는데 응답을 못 받은 새 번호
 let manner = null;                                // 초보 매너 Q&A 문구(manner.js). 못 불러오면 null
-let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
+let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind, sure: 규정 확인 창이 열림 }, msg: 한 번 보일 안내
 
 async function rpc(fn, args) {
   const r = await fetch(`${CFG.SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: CFG.SUPABASE_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(args), referrerPolicy: 'no-referrer', cache: 'no-store' });
@@ -76,8 +76,8 @@ function clipShow(b) {
   v.onerror = () => { box.innerHTML = '<p>영상을 불러오지 못했어요. 이미 지워졌을 수 있어요.</p>'; };
   box.replaceChildren(v, s); v.play().catch(() => { });
 }
-const gRow = l => row(l, `<span class="${Object.hasOwn(GST, l.st) ? l.st : ''}">${GST[l.st] || ''}</span>`), absSay = l => l.abs ? '<span class="st">결석 예정</span>' : '';
-const pastRow = l => view.grp ? gRow(l) : row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${ST[l.st] || ''}${['miss', 'off'].includes(l.st) && isD(l.mt?.d) ? `<small> → ${md(l.mt.d)} ${esc(l.mt.t)} 보강</small>` : ''}</span>`);
+const gRow = l => row(l, `<span class="${Object.hasOwn(GST, l.st) ? l.st : ''}">${l.cut ? '불참 · 1회 차감' : GST[l.st] || ''}</span>`), absSay = l => l.abs ? `<span class="st">${l.cut ? '불참 예정<small>1회 차감</small>' : '결석 예정'}</span>` : '';
+const pastRow = l => view.grp ? gRow(l) : row(l, `<span class="${Object.hasOwn(ST, l.st) ? l.st : ''}">${l.n ? `${+l.n}회차 · ` : ''}${l.cut ? '회원 사정<small>1회 차감</small>' : ST[l.st] || ''}${['miss', 'off'].includes(l.st) && isD(l.mt?.d) ? `<small> → ${md(l.mt.d)} ${esc(l.mt.t)} 보강</small>` : ''}</span>`);
 // ---------- 노트 댓글 ----------
 const canCm = n => !!(cms && view.cmt && n.k), cmsOf = k => cms.filter(c => c.k === k);
 const cAt = x => { const a = kst(Date.parse(x)); return `${+a.slice(5, 7)}/${+a.slice(8, 10)} ${a.slice(11, 16)}`; };
@@ -211,14 +211,54 @@ async function instGo() {
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); instEv = e; if (!AND && view && !form && tab === 'home') draw(); });   // PC는 이때 카드가 처음 생긴다
 addEventListener('appinstalled', () => { instDone = true; if (view && !form) { msg = '바탕화면에 추가했어요.'; tab = 'home'; draw(); scrollTo(0, 0); } });
 // ---------- 레슨 변경 신청 ----------
-const canReq = l => !!(reqs && view.req && l.id);
+const canReq = l => !!(reqs && l.id && (view.grp ? l.r?.g : view.req));
 const waitOf = l => (reqs || []).find(r => r.st === 'wait' && r.lid === l.id);
-const reqBtn = (l, w) => !canReq(l) ? '' : waitOf(l) ? '<span class="st wait">신청 확인 중</span>' : l.d <= today() ? (w ? '<p class="note" style="margin:8px 0 0">오늘 레슨 변경은 코치님께 직접 연락해 주세요.</p>' : '') : `<button class="btn ${w ? 'w' : 'sm'}" data-act="req" data-id="${esc(l.id)}">변경 신청</button>`;
+const reqBtn = (l, w) => !canReq(l) ? '' : waitOf(l) ? '<span class="st wait">신청 확인 중</span>' : l.d <= today() ? (w ? '<p class="note" style="margin:8px 0 0">오늘 ' + (view.grp ? '수업 불참은' : '레슨 변경은') + ' 코치님께 직접 연락해 주세요.</p>' : '') : `<button class="btn ${w ? 'w' : 'sm'}" data-act="req" data-id="${esc(l.id)}">${view.grp ? '불참 신청' : '변경 신청'}</button>`;
+// ---------- 휴강 규칙 (docs/spec/rule.md) ----------
+// 계산은 코치 앱이 한다. 여기서는 받은 값을 보여 주고 확인만 받는다. view.pay·rtx·rl이 없으면(규칙을 켜기 전) 아무것도 나오지 않는다
+const wonS = n => (+n).toLocaleString('ko-KR') + '원';
+function payCard() {
+  const p = view.pay, q = view.rl, t = today(); if (!p) return '';
+  const d = isD(p.d) ? p.d : '', amt = +p.amt > 0 ? wonS(p.amt) : '';
+  const big = p.done ? '결제를 마쳤어요' : d ? long(d) : '아직 정해지지 않았어요';
+  const sub = p.done ? '다음 회차까지 결제하셨어요.' : [amt || '금액은 코치님께 확인해 주세요.', !d ? '날짜가 정해지면 여기에 보여요.' : d < t ? '결제일이 지났어요. 이미 결제하셨으면 코치님께 알려 주세요.' : d === t ? '오늘이 결제일이에요.' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
+  const by = q && isD(q.by) ? q.by : '';
+  const mk = !q ? '' : `<div class="mkl"><div class="k">개인 사정 보강 · 이번 회차</div><div class="big">${+q.left > 0 ? `${+q.left}회 남았어요` : +q.n > 0 ? '모두 썼어요' : '없어요'}</div>${+q.left > 0 ? `<p>${!by ? '기한은 다음 결제일이 정해지면 보여요.' : by < t ? `기한(${long(by)})이 지났어요.` : `${long(by)}까지 할 수 있어요.`}</p>` : ''}</div>`;
+  const has = q || (view.next || []).some(l => l.r);
+  return `<div class="card"><div class="k">다음 결제</div><div class="big">${big}</div><p class="sub">${sub}</p>${mk}${has && view.rtx ? `<details class="rtx"><summary>${view.grp ? '불참 규정 보기' : '휴강 규정 보기'}</summary><p>${esc(view.rtx)}</p></details>` : ''}</div>`;
+}
+// 확인 창 내용. wants: 고른 희망 시간 (보강 기한보다 늦은지 보려고)
+function sureHtml(wants) {
+  const { l, kind } = form, r = l.r, by = isD(r.by) ? r.by : '', cnt = +r.left <= 0 || r.over === 'cnt', late = r.over === 'day' || (by && (today() > by || wants.some(w => w.d > by)));
+  const over = cnt && late ? '보강 횟수와 기한을' : cnt ? '보강 횟수를' : late ? '보강 기한을' : '', wait = !r.g && !cnt && (reqs || []).some(x => x.st === 'wait' && x.lid !== l.id);
+  return `<div class="card sure"><b>확인해 주세요</b><p>${esc(view.rtx)}</p>${r.g ? '' : `
+    <dl><div><dt>신청</dt><dd>${kind === 'move' ? wants.map(at2).join('<br>또는 ') + '로 변경' : '이날 못 가요'}</dd></div><div><dt>남은 보강</dt><dd>${Math.max(0, +r.left || 0)}회</dd></div><div><dt>보강 기한</dt><dd>${by ? `${long(by)}까지` : '다음 결제일이 정해지면 알 수 있어요'}</dd></div></dl>
+    ${over ? `<p class="warn">${over} 넘겨서 코치님이 횟수 차감이나 예외 보강 중에 정해요.</p>` : `<p>승인되면 보강 1회를 써요.${r.last ? ' 이번 회차 마지막 레슨이라 기한이 더 길어요.' : ''}</p>`}${wait ? '<p>확인 중인 다른 신청이 먼저 승인되면 남은 보강이 줄 수 있어요.</p>' : ''}`}</div>`;
+}
+function sureOpen(wants, say = '') {               // 넣은 내용은 지우지 않고 숨겨 둔다
+  form.sure = true; const f = document.querySelector('[data-form=req]'), b = document.getElementById('sure');
+  f.querySelector('#fields').hidden = true; b.innerHTML = sureHtml(wants); b.hidden = false; f.querySelector('.pri').textContent = '확인했어요, 신청하기'; f.querySelector('[data-act=sureBack]').hidden = false;
+  document.getElementById('err').textContent = say; scrollTo(0, 0); b.focus({ preventScroll: true });
+}
+function sureClose() {
+  form.sure = false; const f = document.querySelector('[data-form=req]'); f.querySelector('#fields').hidden = false; document.getElementById('sure').hidden = true; f.querySelector('.pri').textContent = '다음'; f.querySelector('[data-act=sureBack]').hidden = true; document.getElementById('err').textContent = ''; scrollTo(0, 0);
+}
+// 신청하는 사이 규정이나 남은 횟수가 바뀐 경우: 새 내용을 받아 다시 확인받는다. 돌려주는 값: 화면을 바꿨으면 true
+async function reSure(wants, st) {
+  const n = seq, f0 = form; let r; try { r = await rpc('mv_read', { p_key: store.get(token) }); } catch (e) { return false; }
+  if (n !== seq || form !== f0) return true; if (r.st === 'bad') { boot(); return true; } if (r.st !== 'ok') { form = null; await show(r); return true; }
+  const l = (r.data?.next || []).find(x => x.id === f0.l.id), same = l && l.d === f0.l.d && l.t === f0.l.t; if (st === 'gone' && !(same && l.r)) return false;
+  view = r.data; viewAt = r.at;
+  if (!same || !l.r || !!l.r.g !== !!f0.l.r?.g) { form = null; msg = '그사이 일정이나 규정이 바뀌었어요. 지금 내용을 확인하고 다시 신청해 주세요.'; tab = 'home'; await loadReqs(); if (n === seq) { draw(); scrollTo(0, 0); } return true; }
+  form.l = l; const S0 = '그사이 남은 보강이나 규정이 바뀌었어요. 다시 확인해 주세요.';
+  if (l.r.g) { const memo = document.getElementById('memo').value; draw(); document.getElementById('memo').value = memo; document.getElementById('err').textContent = S0; scrollTo(0, 0); } else sureOpen(wants, S0);
+  return true;
+}
 const RST = { wait: '코치님 확인 중', ok: '승인됐어요', no: '어렵다고 하셨어요', cancel: '취소했어요' };
 const at2 = x => `${short(x.d)} ${esc(x.t)}`;
 function reqCard(r) {
-  const what = r.kind === 'off' ? '이날 못 가요' : r.st === 'ok' && r.pick ? `→ ${at2(r.pick)}` : `희망: ${(r.wants || []).map(at2).join(' 또는 ')}`;
-  return `<div class="card"><div class="k"><span>${at2(r)} 레슨</span><span class="st ${Object.hasOwn(RST, r.st) ? r.st : ''}">${RST[r.st] || ''}</span></div><p>${what}</p>${r.memo ? `<p class="k">남긴 말: ${esc(r.memo)}</p>` : ''}${r.reply ? `<p>코치님: ${esc(r.reply)}</p>` : ''}${r.st === 'wait' ? `<button class="btn w" data-act="reqCancel" data-id="${esc(r.id)}">신청 취소</button>` : ''}</div>`;
+  const what = r.kind === 'off' ? '이날 못 가요' : r.kind === 'abs' ? '이날 불참' : r.st === 'ok' && r.pick ? `→ ${at2(r.pick)}` : `희망: ${(r.wants || []).map(at2).join(' 또는 ')}`;
+  return `<div class="card"><div class="k"><span>${at2(r)} ${r.kind === 'abs' ? '수업' : '레슨'}</span><span class="st ${Object.hasOwn(RST, r.st) ? r.st : ''}">${RST[r.st] || ''}</span></div><p>${what}</p>${r.memo ? `<p class="k">남긴 말: ${esc(r.memo)}</p>` : ''}${r.reply ? `<p>코치님: ${esc(r.reply)}</p>` : ''}${r.st === 'wait' ? `<button class="btn w" data-act="reqCancel" data-id="${esc(r.id)}">신청 취소</button>` : ''}</div>`;
 }
 // ---------- 비밀번호 바꾸기 (supabase-member-pin.sql, docs/spec/update1.md 4번) ----------
 // 서버가 로그인 열쇠와 현재 비밀번호를 둘 다 확인한다. SQL을 실행하기 전이면 버튼이 안 보인다
@@ -264,15 +304,19 @@ function drawForm() {
   const hs = Array.from({ length: 24 }, (_, i) => p2(i)), ms = [...new Set([0, 10, 20, 30, 40, 50].map(p2).concat(/^\d{2}:\d{2}$/.test(l.t) ? l.t.slice(3) : []))].sort();   // 지금 레슨이 19:15처럼 10분 단위가 아니면 그 분도 고를 수 있게
   const want = (i, name, say) => `<label for="d${i}">${name}</label><input id="d${i}" type="date" min="${mn}" max="${mx}"><div class="g2 eq hm"><select id="h${i}" aria-label="${say} 시">${op(hs, '시')}</select><select id="m${i}" aria-label="${say} 분">${op(ms, '분')}</select></div>`;
   app.className = 'in'; nav.hidden = false;
-  app.innerHTML = `<h1>레슨 변경 신청</h1><p class="place">${long(l.d)} ${esc(l.t)} 레슨</p>
-    <form data-form="req" novalidate><div class="g2 eq"><button type="button" class="btn pick" data-kind="move" aria-pressed="${kind === 'move'}">시간 변경</button><button type="button" class="btn pick" data-kind="off" aria-pressed="${kind === 'off'}">이날 못 가요</button></div>
-    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '바꾸고 싶은 날짜와 시간', '바꾸고 싶은 시간')}${want(2, '다른 희망(선택)', '다른 희망 시간')}</div>
-    <label for="memo">남길 말 (선택)</label><input id="memo" maxlength="100" placeholder="예: 저녁 시간이면 다 괜찮아요">
+  if (l.r?.g) return void (app.innerHTML = `<h1>불참 신청</h1><p class="place">${long(l.d)} ${esc(l.t)} 수업</p>
+    <form data-form="req" novalidate><div id="fields">${sureHtml([])}<label for="memo">남길 말 (선택)</label><input id="memo" maxlength="100"></div><div id="sure" tabindex="-1" hidden></div>
     <p class="note">코치님이 확인하셔야 확정돼요. 그 전까지는 원래 일정 그대로예요.</p>${errBox}
-    <button class="btn pri w">신청하기</button><button type="button" class="txt" data-act="formClose">그만두기</button></form>`;
+    <button class="btn pri w">확인했어요, 불참 신청하기</button><button type="button" class="txt" data-act="formClose">그만두기</button></form>`);
+  app.innerHTML = `<h1>레슨 변경 신청</h1><p class="place">${long(l.d)} ${esc(l.t)} 레슨</p>
+    <form data-form="req" novalidate><div id="fields"><div class="g2 eq"><button type="button" class="btn pick" data-kind="move" aria-pressed="${kind === 'move'}">시간 변경</button><button type="button" class="btn pick" data-kind="off" aria-pressed="${kind === 'off'}">이날 못 가요</button></div>
+    <div id="wants" ${kind === 'move' ? '' : 'hidden'}>${want(1, '바꾸고 싶은 날짜와 시간', '바꾸고 싶은 시간')}${want(2, '다른 희망(선택)', '다른 희망 시간')}</div>
+    <label for="memo">남길 말 (선택)</label><input id="memo" maxlength="100" placeholder="예: 저녁 시간이면 다 괜찮아요"></div><div id="sure" tabindex="-1" hidden></div>
+    <p class="note">코치님이 확인하셔야 확정돼요. 그 전까지는 원래 일정 그대로예요.</p>${errBox}
+    <button class="btn pri w">${l.r ? '다음' : '신청하기'}</button><button type="button" class="btn w" data-act="sureBack" hidden>돌아가기</button><button type="button" class="txt" data-act="formClose">그만두기</button></form>`;
 }
 async function loadReqs() {                        // 서버 준비 전이거나 실패하면 신청 기능 없이 보기만
-  const n = seq, key = store.get(token); if (!key || !view?.req) { reqs = null; return; }
+  const n = seq, key = store.get(token); if (!key || !(view?.req || (view?.grp && view.pay))) { reqs = null; return; }
   try { const r = await rpc('mv_requests', { p_key: key }); if (n === seq) reqs = Array.isArray(r) ? r : null; } catch (e) { if (n === seq && !reqs) reqs = null; }
 }
 const RERR = { late: '오늘 레슨은 여기서 바꿀 수 없어요. 코치님께 직접 연락해 주세요.', gone: '그사이 일정이 바뀌었어요. 화면을 다시 열어 확인해 주세요.', dup: '이미 신청한 레슨이에요. 코치님 확인을 기다려 주세요.', many: '오늘은 더 신청할 수 없어요. 코치님께 직접 연락해 주세요.', want: '희망 날짜와 시간을 확인해 주세요. 내일부터 90일 안에서 지금과 다른 시간이어야 해요.' };
@@ -295,16 +339,18 @@ function wantErr(l) {
 async function sendReq(f) {
   const v = id => document.getElementById(id).value, err = document.getElementById('err'), btn = f.querySelector('.pri'), n = seq, wants = [];
   err.textContent = '';
-  if (form.kind === 'move') {
+  if (form.kind === 'move' && !form.l.r?.g) {
     f.querySelectorAll('#wants input, #wants select').forEach(x => x.removeAttribute('aria-invalid'));
     const bad = wantErr(form.l);
     if (bad) { const x = document.getElementById(bad.id); x.setAttribute('aria-invalid', 'true'); x.focus({ preventScroll: true }); err.textContent = bad.say; return; }
     for (const i of [1, 2]) if (v('d' + i)) wants.push({ d: v('d' + i), t: `${v('h' + i)}:${v('m' + i)}` });
   }
+  const R = form.l.r, kind = R?.g ? 'abs' : form.kind; if (R && !R.g && !form.sure) return sureOpen(wants);   // 규칙이 있는 레슨은 확인 창을 거친다
   btn.disabled = true;
   try {
-    const r = await rpc('mv_request', { p_key: store.get(token), p_kind: form.kind, p_lid: form.l.id, p_wants: wants, p_memo: v('memo') }); if (n !== seq) return;
+    const a = { p_key: store.get(token), p_kind: kind, p_lid: form.l.id, p_wants: wants, p_memo: v('memo') }, f0 = form, r = await (R ? rpc('mv_request_ack', { ...a, p_ack: { r: R, rtx: view.rtx } }) : rpc('mv_request', a)); if (n !== seq || form !== f0) return;
     if (r.st === 'bad') return boot();
+    if (['stale', 'ack', 'gone'].includes(r.st) && await reSure(wants, r.st)) { btn.disabled = false; return; }
     if (r.st !== 'ok') err.textContent = RERR[r.st] || '신청하지 못했어요. 다시 시도해 주세요.';
     else { form = null; msg = '신청했어요. 코치님이 확인하시면 여기에 표시돼요.'; tab = 'home'; await loadReqs(); if (n === seq) { draw(); scrollTo(0, 0); } return; }
   } catch (x) { if (n === seq) err.textContent = '연결하지 못했어요. 다시 시도해 주세요.'; }
@@ -316,16 +362,16 @@ function draw() {
   if ((tab === 'pw' || tab === 'qa') && document.getElementById(tab)) return;   // 넣던 번호와 펼친 답을 지우지 않는다 (새 내용은 홈으로 갈 때 보인다)
   const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = (V.notes || []).filter(hasNote);
   const total = +V.total || 0, left = +V.left || 0, a = viewAt ? kst(Date.parse(viewAt)) : '';
-  const rq = (view.req && reqs || []).filter(r => r.st === 'wait' || (r.st !== 'cancel' && r.d >= plus(today(), -7))).slice(0, 5);
+  const rq = ((view.req || view.grp) && reqs || []).filter(r => r.st === 'wait' || (r.st !== 'cancel' && r.d >= plus(today(), -7))).slice(0, 5);
   const dots = total > 0 && total <= 40 && (!V.grp || left <= total) ? `<div class="dots" aria-hidden="true">${Array.from({ length: total }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</div>` : '';
   const foot = `<p class="foot">${a ? `${+a.slice(5, 7)}월 ${+a.slice(8, 10)}일 ${a.slice(11, 16)} 기준` : ''}</p>`;
   const H = {
     home: () => `${say()}<h1>${esc(V.name)} 회원님</h1><p class="place">${[V.grp, V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</p>
       <section class="hero"><div class="hi"><span>남은 레슨</span><div><b>${left}</b><small>회</small></div></div>${dots}<div class="k">${V.grp ? total ? `최근 등록 ${total}회` : '' : total ? `${total}회 중 ${+V.done || 0}회를 마쳤어요` : ''}</div></section>
       ${next.filter(isAsk).map(holCard).join('')}${rnCard()}
-      <div class="card"><div class="k">${V.grp ? '다음 수업' : '다음 레슨'}</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${mkSay(next[0])}${holSay(next[0])}` : V.grp ? '예정된 수업이 없어요' : '예정된 레슨이 없어요'}</div>${next[0] ? next[0].abs ? '<p>결석으로 적혀 있어요.</p>' : reqBtn(next[0], true) : ''}</div>
-      ${cmHome()}${instCard()}
-      ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
+      <div class="card"><div class="k">${V.grp ? '다음 수업' : '다음 레슨'}</div><div class="big">${next[0] ? `${long(next[0].d)} ${esc(next[0].t)}${mkSay(next[0])}${holSay(next[0])}` : V.grp ? '예정된 수업이 없어요' : '예정된 레슨이 없어요'}</div>${next[0] ? next[0].abs ? `<p>${next[0].cut ? '불참으로 적혀 있어요. 1회 차감돼요.' : '결석으로 적혀 있어요.'}</p>` : reqBtn(next[0], true) : ''}</div>
+      ${payCard()}${cmHome()}${instCard()}
+      ${rq.length ? `<h2>${V.grp ? '불참 신청' : '변경 신청'}</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
       ${past.length ? `<h2>최근 ${V.grp ? '수업' : '레슨'}</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}<div id="mn">${mnBtn()}</div>${foot}
       ${instOff() && instCan() ? '<button class="txt" data-act="instOpen">바탕화면에 추가</button>' : ''}${pwOn ? '<button class="txt" data-tab="pw">비밀번호 바꾸기</button>' : ''}<button class="txt" data-act="out">이 기기에서 나가기</button>`,
@@ -403,6 +449,7 @@ document.addEventListener('click', async e => {
   else if (b.dataset.act === 'instLater') { instSet(true); instHelp = false; draw(); }
   else if (b.dataset.act === 'instOpen') { instSet(false); instHelp = !instEv; draw(); document.getElementById('inst')?.scrollIntoView({ block: 'center' }); }
   else if (b.dataset.act === 'req') { const l = (view?.next || []).find(x => x.id === b.dataset.id); if (l) { form = { l, kind: 'move' }; draw(); scrollTo(0, 0); } }
+  else if (b.dataset.act === 'sureBack') { if (form) sureClose(); }
   else if (b.dataset.act === 'formClose') { form = null; draw(); }
   else if (b.dataset.kind && form) { form.kind = b.dataset.kind; for (const x of app.querySelectorAll('[data-kind]')) x.setAttribute('aria-pressed', x === b); document.getElementById('wants').hidden = form.kind !== 'move'; }
   else if (b.dataset.act === 'reqCancel') {

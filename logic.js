@@ -23,7 +23,8 @@ export const staleOf = (S, mid) => S.lessons.filter(l => l.mid === mid && isStal
 
 // ---------- 회차 · 남은 횟수 ----------
 // 이번 등록분 레슨인가: 시작일(since) 이후이고, 재등록한 날 이전 등록분으로 넘긴 표시(pre)가 없는 레슨
-export const inCur = (m, l) => !!m && l.mid === m.id && !l.pre && l.date >= (m.since || '0');
+// chg: 지난 회차의 휴강을 나중에 차감한 레슨. 날짜와 상관없이 그 회차(그때의 since)에서 1회로 센다 (docs/spec/rule.md)
+export const inCur = (m, l) => !!m && l.mid === m.id && !l.pre && (l.chg ? l.chg === m.since : l.date >= (m.since || '0'));
 const before = (x, l) => { const a = x.date + x.time, b = l.date + l.time; return a < b || (a === b && String(x.id) < String(l.id)); };
 
 // 쓴 횟수 = 조정값(base) + 초과 정산(carry) + 이번 등록분 진행·노쇼 수
@@ -143,7 +144,7 @@ export const ST_LABEL = { plan: '예정', ok: '진행', noshow: '노쇼·차감'
 export const VIA_LABEL = { undo: '되돌리기 버튼', all: '모두 진행', rain: '날씨 일괄', team: '팀 함께', hol: '공휴일 확인', fix: '지난 기록 고치기', del: '레슨 삭제', move: '옮기기', adj: '조정', renew: '재등록', end: '회원 종료', slot: '고정 시간 삭제', mdel: '회원 삭제', auto: '자동 시작', req: '회원 신청', since: '시작일 변경' };
 export const kindOf = (from, to) => (HELD.includes(from) && !HELD.includes(to)) || (to === 'plan' && from !== 'plan') ? 'undo' : 'proc';
 export const KIND_LABEL = { proc: '처리', undo: '되돌림' };
-const whyOf = (st, why) => (st === 'miss' || st === 'off') && why ? why : undefined;
+const whyOf = (st, why) => st && st !== 'plan' && st !== 'ok' && why ? why : undefined;
 
 function rec(S, e) {
   if (!Array.isArray(S.hist)) S.hist = [];
@@ -168,6 +169,8 @@ function logSt(S, l, from, fw, to, tw, via, now, l0) {
 }
 
 // 레슨 상태 바꾸기. 바뀐 게 없으면 null (같은 버튼을 두 번 눌러도 한 번만 처리)
+// 회원 사정 휴강 표시(rule.js)를 뗀다. 시간을 바꾸며 쓴 보강 횟수(mv)는 남긴다. 되돌리기가 옛 값을 쓰므로 새로 만들어 넣는다
+export function dropMr(l) { if (!l.mr) return; if (!('mv' in l.mr)) delete l.mr; else l.mr = { mv: l.mr.mv, ...(l.mr.ack ? { ack: l.mr.ack } : {}) }; }
 export function applyStatus(S, l, st, why, opts = {}) {
   const now = opts.now ?? Date.now();
   const from = l.status, fw = l.why, gm = gmSnap(S, l);
@@ -183,8 +186,20 @@ export function applyStatus(S, l, st, why, opts = {}) {
   if (nextWhy) l.why = nextWhy; else delete l.why;
   if (HELD.includes(st) && l.ref) { const o = S.lessons.find(x => x.id === l.ref); if (o) o.mkId = l.id; }
   if (st === 'plan') delete l.at; else l.at = now;
+  if (st !== 'miss') dropMr(l);
+  if (!HELD.includes(st)) delete l.chg;
   if (st !== 'ok') delete l.here;
   logSt(S, l, from, fw, st, l.why, opts.via, now, l0); gmLog(S, l, gm, now, opts.via);
+  return prev;
+}
+// 회원 사정 휴강을 "횟수 차감"으로 정한다. 그 회차가 이미 끝났으면 지금 회차에서 1회를 센다 (그 1회 값으로 다른 레슨을 이미 했으므로)
+// 돌려주는 값: 되돌릴 때 restoreLesson에 넘길 이전 모습, 바뀐 게 없으면 null
+export function cutMiss(S, l, opts = {}) {
+  const m = memOf(S, l.mid); if (!m || HELD.includes(l.status)) return null;
+  const prev = { ...l }, now = opts.now ?? Date.now(), l0 = leftRaw(S, m), from = l.status, fw = l.why;
+  if (!inCur(m, l) && m.since) { l.chg = m.since; delete l.pre; }
+  l.num = seqNum(S, m, l); l.status = 'noshow'; l.why = '회원'; l.at = now; dropMr(l);
+  logSt(S, l, from, fw, 'noshow', l.why, opts.via, now, l0);
   return prev;
 }
 // 토스트 "되돌리기": 레슨을 이전 모습으로 되돌리고 기록을 남긴다
@@ -276,7 +291,7 @@ export function setTotal(S, m, total, opts = {}) {
 }
 
 // 시작일(이번 등록) 바꾸기. 이미 차감된 레슨이 등록분을 넘나들면 남은 횟수가 말없이 바뀌므로 막는다. 예정 레슨을 다시 맞추는 것은 app.js refitSlots
-export const sinceOk = (S, m, date) => { const m2 = { ...m, since: date }; return !S.lessons.some(l => HELD.includes(l.status) && inCur(m, l) !== inCur(m2, l)); };
+export const sinceOk = (S, m, date) => { const m2 = { ...m, since: date }; return !S.lessons.some(l => HELD.includes(l.status) && !(l.mid === m.id && l.chg && l.chg === m.since) && inCur(m, l) !== inCur(m2, l)); };   // chg(지난 휴강을 이번 회차에서 차감)는 시작일을 따라간다
 export function setSince(S, m, date, opts = {}) {
   const now = opts.now ?? Date.now(), from = m.since;
   if (!date || date === from) return { same: true };
@@ -284,6 +299,7 @@ export function setSince(S, m, date, opts = {}) {
   const l0 = leftRaw(S, m), sp = startPay(S, m);
   for (const p of openPrepays(S, m)) if (!('start' in p)) p.start = null;   // 옛 선결제가 시작일이 바뀌어도 "안 쓴 선결제"로 남게
   const rn = rnOf(m); if (rn) rn.s = date;       // 재등록 의사는 같은 등록분을 따라간다
+  for (const l of S.lessons) if (l.mid === m.id && l.chg && l.chg === from) l.chg = date;
   m.since = m.begin = date;                      // begin: 재등록이 아니라 코치가 정한 시작일이라는 표시
   if (sp && !sp.next) sp.start = date; else if (sp?.start) sp.start = date;                       // 이 등록분을 시작한 결제 표시가 함께 따라가게
   rec(S, { t: now, ev: 'since', mid: m.id, from, to: date, via: 'adj', l0, l1: leftRaw(S, m) });
@@ -343,7 +359,7 @@ export function startRenew(S, m, { p, how, amt, disc, today, paid, un, dueOn, no
   const hadStart = prepay ? 'start' in prepay : false, prevStart = prepay ? prepay.start : undefined;
   const frozen = freezeNums(S, m);
   // 오늘 이미 진행한 레슨은 이전 등록분으로 (넘겨 쓴 횟수는 위 carry에 이미 들어감)
-  const preL = S.lessons.filter(l => l.mid === m.id && l.date === today && HELD.includes(l.status) && !l.pre);
+  const preL = S.lessons.filter(l => l.mid === m.id && (l.chg || l.date) === today && HELD.includes(l.status) && !l.pre);
   preL.forEach(l => l.pre = true);
   Object.assign(m, { plan: p.k, total: p.c, base: 0, since: today, due: false });
   if (carry) m.carry = carry; else delete m.carry;
@@ -504,7 +520,7 @@ export function deleteMember(S, m, opts = {}) {
 export const histOf = (S, lid) => (S.hist || []).filter(e => e.lid === lid).sort((a, b) => b.t - a.t);
 // 회원 화면: 레슨 상태 변경(레슨 시트에서 봄)을 뺀 회원 단위 기록 + 삭제·옮기기
 export const memberHist = (S, mid) => (S.hist || []).filter(e => e.mid === mid && (e.ev || 'st') !== 'st').sort((a, b) => b.t - a.t);
-const stTxt = (st, why) => (ST_LABEL[st] || st) + (why && !(st === 'miss' && why === '회원') ? `(${why})` : '');
+const stTxt = (st, why) => st === 'noshow' && why === '회원' ? '회원 사정·차감' : (ST_LABEL[st] || st) + (why && !(st === 'miss' && why === '회원') ? `(${why})` : '');
 const at = (d, t) => `${md(d)} ${t || ''}`.trim();
 // ---------- 그룹반 반원 ----------
 // 남은 횟수 = 처음 횟수(total) + 결제로 산 횟수(pay.c)의 합 − 쓴 횟수. 재등록은 결제 1건을 더하는 것뿐이라 남은 횟수와 기다리는 보강이 그대로 이어진다
@@ -522,14 +538,24 @@ export function gIn(S, g, p, today) {
   const to = gFrom(S, g, today), o = (p.outs || []).map(x => x[1] ? x : [x[0], to]).filter(([a, b]) => a < b);
   if (o.length) p.outs = o; else delete p.outs;
 }
-export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && !isGm(l) && l.date >= p.since && !(p.abs || []).includes(l.date) && !gAway(p, l.date)).length + (p.mk || []).length + gmDone(S, g, p);
+export const gUsed = (S, g, p) => (+p.base || 0) + S.lessons.filter(l => l.gid === g.id && l.status === 'ok' && !isGm(l) && l.date >= p.since && (!(p.abs || []).includes(l.date) || (p.cut || []).includes(l.date)) && !gAway(p, l.date)).length + (p.mk || []).length + gmDone(S, g, p);
 // ---------- 그룹 보강 (docs/spec/stage4b.md) ----------
 // 레슨 하나 { gid, who: [부른 반원], here: [온 반원] }. 진행(ok)한 것만, 온 사람만 1회 쓴 것으로 센다. p.mk는 v33까지 "보강함"으로 적은 날짜(그대로 센다)
 const gmDone = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && gCame(l).includes(k)).length; };
 // 아직 보강을 하지 않은 결석 수 (반 전체가 쉰 날은 빼기)
 export function gPend(S, g, p) {
   const off = new Set(S.lessons.filter(l => l.gid === g.id && !isGm(l) && l.status !== 'ok' && l.status !== 'plan').map(l => l.date));
-  return Math.max(0, (p.abs || []).filter(d => !off.has(d)).length - (p.mk || []).length - gmDone(S, g, p));
+  return Math.max(0, (p.abs || []).filter(d => !off.has(d) && !(p.cut || []).includes(d)).length - (p.mk || []).length - gmDone(S, g, p));
+}
+// 결석 표시. how: '' 왔음 | 'mk' 결석(보강 대기) | 'cut' 결석(보강 없이 1회 차감, docs/spec/rule.md). 바뀐 게 없으면 null, 아니면 이전 값
+export const gAbs = (p, d) => !(p.abs || []).includes(d) ? '' : (p.cut || []).includes(d) ? 'cut' : 'mk';
+export function setGAbs(S, g, p, l, how, opts = {}) {
+  const d = l.date, from = gAbs(p, d); if (from === how) return null;
+  const l0 = gLeft(S, g, p), off = a => (a || []).filter(x => x !== d);
+  p.abs = how ? [...off(p.abs), d] : off(p.abs);
+  const c = how === 'cut' ? [...off(p.cut), d] : off(p.cut); if (c.length) p.cut = c; else delete p.cut;
+  rec(S, { t: opts.now ?? Date.now(), ev: 'gabs', gid: g.id, pid: gPid(g, p), lid: l.id, date: d, time: l.time, from, to: how, ack: opts.ack, rid: opts.rid, via: opts.via, l0, l1: gLeft(S, g, p) });
+  return { from };
 }
 export const gBooked = (S, g, p) => { const k = gPid(g, p); return S.lessons.filter(l => l.gid === g.id && isGm(l) && l.status === 'plan' && l.who.includes(k)); };
 export const gWait = (S, g, p) => Math.max(0, gPend(S, g, p) - gBooked(S, g, p).length);   // 보강을 더 잡아야 하는 수
@@ -598,6 +624,7 @@ export function histLine(e) {
   else if (ev === 'gpay') change = `${e.back ? '결제 다시 넣음' : '결제'} · ${e.c}회${e.how ? ' · ' + e.how : ''}`;
   else if (ev === 'gpayDel') { change = `결제 지움 · ${e.c}회`; kind = '되돌림'; }
   else if (ev === 'gmk') { change = `${e.nm ? e.nm + ' · ' : ''}${at(e.date, e.time)} 보강 ${e.to ? '참석 · 1회 차감' : '차감 되돌림'}`; if (!e.to) kind = '되돌림'; }
+  else if (ev === 'gabs') { const N = { '': '참석', mk: '결석(보강 대기)', cut: '불참(1회 차감)' }; change = `${at(e.date, e.time)} ${N[e.from || '']} → ${N[e.to || '']}`; if (e.via === 'undo') kind = '되돌림'; }
   else if (ev === 'gbase') change = '남은 횟수 직접 고침';
   else if (ev === 'drop') change = `예정 레슨 ${e.n}건 빠짐`;
   else if (ev === 'mdel') change = '회원 삭제';

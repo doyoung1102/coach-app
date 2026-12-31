@@ -1,5 +1,6 @@
 -- 매치업 회원 화면 2단계(레슨 변경 신청): Supabase SQL Editor에 전부 붙여 넣고 Run 하세요. 여러 번 실행해도 안전해요.
 -- 먼저 supabase-member.sql이 실행돼 있어야 해요.
+-- 휴강 규칙(supabase-member-rule.sql)을 실행한 뒤에 이 파일을 다시 실행했다면, 휴강 규칙 파일도 꼭 다시 실행해 주세요. (이 파일이 신청 함수를 옛것으로 되돌려요)
 -- 회원은 신청만 남겨요. 레슨 일정과 남은 횟수는 코치 앱에서 승인할 때만 바뀌어요.
 
 create table if not exists public.member_request (
