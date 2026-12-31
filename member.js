@@ -20,6 +20,8 @@ let token = '', view = null, viewAt = null, tab = 'home', seq = 0;
 let cms = null, cw = null;                         // cms: 노트 댓글(null이면 댓글 기능 없음), cw: 댓글 쓰는 중 { k, id }
 let ans = null, ansGen = 0, ansBusy = '', ansErr = {};   // ans: 공휴일 답(null이면 아직 못 받음), ansBusy: 답을 보내는 중인 레슨 id
 let ren, renGen = 0, renBusy = '', renErr = '';     // ren: 재등록 답 { s, ans }(undefined면 아직 못 받음, null이면 답 안 함), renBusy: 보내는 중인 답
+let pwOn = false, pwSeq = -1, pwSent = '';           // pwOn: 서버에 비밀번호 바꾸기가 준비됨, pwSent: 보냈는데 응답을 못 받은 새 번호
+let manner = null;                                // 초보 매너 Q&A 문구(manner.js). 못 불러오면 null
 let reqs = null, form = null, msg = '';           // reqs: 신청 내역(null이면 신청 기능 없음), form: 신청 쓰는 중 { l, kind }, msg: 한 번 보일 안내
 
 async function rpc(fn, args) {
@@ -57,7 +59,7 @@ function pinNew() {
   gate('비밀번호를 정해 주세요', '숫자 6자리예요. 다음에 이 링크를 새 기기에서 열 때 필요해요.', `<form data-form="new">${pinBox('p1', '새 비밀번호', 'new-password')}${pinBox('p2', '한 번 더', 'new-password')}${errBox}<button class="btn pri w">정하고 보기</button></form>`);
 }
 function pinAsk() {
-  gate('비밀번호를 넣어 주세요', '처음에 정하신 숫자 6자리예요. 잊으셨으면 코치님께 초기화를 부탁해 주세요.', `<form data-form="login">${pinBox('p1', '비밀번호', 'current-password')}${errBox}<button class="btn pri w">보기</button></form>`);
+  gate('비밀번호를 넣어 주세요', '정해 두신 숫자 6자리예요. 잊으셨으면 코치님께 초기화를 부탁해 주세요.', `<form data-form="login">${pinBox('p1', '비밀번호', 'current-password')}${errBox}<button class="btn pri w">보기</button></form>`);
 }
 
 // 보강 날짜 (docs/spec/stage4a.md): mf = 원래 휴강한 날, mt = 휴강한 레슨에 잡힌 보강. 옛 내용에는 없을 수 있다
@@ -216,6 +218,43 @@ function reqCard(r) {
   const what = r.kind === 'off' ? '이날 못 가요' : r.st === 'ok' && r.pick ? `→ ${at2(r.pick)}` : `희망: ${(r.wants || []).map(at2).join(' 또는 ')}`;
   return `<div class="card"><div class="k"><span>${at2(r)} 레슨</span><span class="st ${Object.hasOwn(RST, r.st) ? r.st : ''}">${RST[r.st] || ''}</span></div><p>${what}</p>${r.memo ? `<p class="k">남긴 말: ${esc(r.memo)}</p>` : ''}${r.reply ? `<p>코치님: ${esc(r.reply)}</p>` : ''}${r.st === 'wait' ? `<button class="btn w" data-act="reqCancel" data-id="${esc(r.id)}">신청 취소</button>` : ''}</div>`;
 }
+// ---------- 비밀번호 바꾸기 (supabase-member-pin.sql, docs/spec/update1.md 4번) ----------
+// 서버가 로그인 열쇠와 현재 비밀번호를 둘 다 확인한다. SQL을 실행하기 전이면 버튼이 안 보인다
+async function loadPw() {
+  if (pwOn || pwSeq === seq || !store.get(token)) return; const n = pwSeq = seq;
+  try { pwOn = (await rpc('mv_pin_ready', {})) === true; } catch (e) { if (n === seq && !/^server 4/.test(e.message)) pwSeq = -1; }   // 연결 문제였으면 다음에 다시 묻는다
+}
+const pwHtml = () => `<h1>비밀번호 바꾸기</h1><p class="place">바꾸면 다른 기기에서는 새 비밀번호를 넣어야 볼 수 있어요.</p>
+  <form data-form="pw" id="pw" novalidate>${pinBox('p0', '현재 비밀번호', 'current-password')}${pinBox('p1', '새 비밀번호 (숫자 6자리)', 'new-password')}${pinBox('p2', '새 비밀번호 한 번 더', 'new-password')}${errBox}<button class="btn pri w">바꾸기</button><button type="button" class="txt" data-tab="home">그만두기</button></form>
+  <p class="note">현재 비밀번호를 잊으셨으면 코치님께 초기화를 부탁해 주세요.</p>`;
+async function pwSend(f) {
+  const el = id => f.querySelector('#' + id), v = id => el(id).value, err = el('err'), btn = f.querySelector('.pri'), n = seq, nw = v('p1');
+  const no = (id, t, clear) => { if (clear) el(id).value = ''; el(id).setAttribute('aria-invalid', 'true'); err.textContent = t; el(id).focus(); };
+  err.textContent = ''; for (const x of f.querySelectorAll('input')) x.removeAttribute('aria-invalid');
+  if (!/^\d{6}$/.test(v('p0'))) return no('p0', '현재 비밀번호 숫자 6자리를 넣어 주세요.');
+  if (!/^\d{6}$/.test(nw)) return no('p1', '새 비밀번호 숫자 6자리를 넣어 주세요.');
+  if (v('p2') !== nw) return no('p2', '새 비밀번호 두 개가 서로 달라요.');
+  if (nw === v('p0')) return no('p1', '지금 비밀번호와 같아요. 다른 번호로 정해 주세요.');
+  btn.disabled = true; let r = null;
+  try { r = await rpc('mv_change_pin', { p_key: store.get(token), p_old: v('p0'), p_new: nw }); } catch (e) { }
+  if (n !== seq) return;
+  const st = r?.st === 'same' && pwSent === nw ? 'ok' : r?.st;   // 저장은 됐는데 응답만 못 받아 다시 누른 경우
+  if (st === 'bad') return boot();                 // 그사이 다른 기기에서 바꿨거나 코치님이 초기화함
+  if (st === 'ok') { pwSent = ''; if (form || cw) return; tab = 'home'; msg = '비밀번호를 바꿨어요. 다른 기기에서는 새 비밀번호를 넣어 주세요.'; draw(); return scrollTo(0, 0); }
+  if (st === 'locked') return void (err.textContent = '비밀번호를 5번 잘못 넣어서 잠갔어요. 코치님께 비밀번호 초기화를 부탁해 주세요.');   // 버튼은 눌리지 않는 채로
+  btn.disabled = false;
+  if (st === 'wrong') no('p0', `현재 비밀번호가 맞지 않아요. ${+r.left}번 더 틀리면 잠겨요.`, true);
+  else if (st === 'weak') no('p1', '너무 쉬운 번호예요. 다른 번호로 정해 주세요.');
+  else if (st === 'same') no('p1', '지금 비밀번호와 같아요. 다른 번호로 정해 주세요.');
+  else { pwSent = nw; err.textContent = '연결하지 못했어요. 번호를 그대로 두고 다시 눌러 주세요.'; }
+}
+// ---------- 초보 매너 Q&A (문구는 manner.js 하나만 쓴다) ----------
+const mnBtn = () => manner ? `<button class="card go" data-tab="qa"><span><b>초보 매너 Q&amp;A</b><small>코트에서 헷갈릴 때 보세요</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>` : '';
+const qaHtml = () => `<div id="qa"><h1>초보 매너 Q&amp;A</h1><p class="place">질문을 누르면 답이 보여요</p>${(manner?.GROUPS || []).map((g, i) => {
+  const a = manner.MANNERS.filter(x => x.g === i && x.q && x.t);
+  return a.length ? `<h2>${esc(g)}</h2><div class="list qa">${a.map(x => `<details><summary>${esc(x.q)}</summary><p><b>${esc(x.t)}</b>${x.x ? `<br>${esc(x.x)}` : ''}</p></details>`).join('')}</div>` : '';
+}).join('')}<button class="btn w" data-tab="home">홈으로</button></div>`;
+import('./manner.js').then(m => { if (!Array.isArray(m.GROUPS) || !Array.isArray(m.MANNERS)) return; manner = m; const el = document.getElementById('mn'); if (el) el.innerHTML = mnBtn(); }).catch(() => { });   // 못 불러와도 나머지 화면은 그대로
 const say = () => msg ? `<div class="card" role="status"><b>${esc(msg)}</b></div>` : '';
 function drawForm() {
   const { l, kind } = form, mn = plus(today(), 1), mx = plus(today(), 90);
@@ -272,6 +311,7 @@ async function sendReq(f) {
 
 function draw() {
   if (form) return drawForm();
+  if ((tab === 'pw' || tab === 'qa') && document.getElementById(tab)) return;   // 넣던 번호와 펼친 답을 지우지 않는다 (새 내용은 홈으로 갈 때 보인다)
   const V = view, next = (V.next || []).filter(l => !ended(l)), past = V.past || [], notes = (V.notes || []).filter(hasNote);
   const total = +V.total || 0, left = +V.left || 0, a = viewAt ? kst(Date.parse(viewAt)) : '';
   const rq = (view.req && reqs || []).filter(r => r.st === 'wait' || (r.st !== 'cancel' && r.d >= plus(today(), -7))).slice(0, 5);
@@ -285,26 +325,27 @@ function draw() {
       ${cmHome()}${instCard()}
       ${rq.length ? `<h2>변경 신청</h2>${rq.map(reqCard).join('')}` : ''}
       ${notes[0] ? noteCard(notes[0], canCm(notes[0]) ? `<button class="btn w" data-tab="note">${cmsOf(notes[0].k).length ? `댓글 ${cmsOf(notes[0].k).length}개 보기` : '댓글 쓰기'}</button>` : '') : ''}
-      ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}${foot}
-      ${instOff() && instCan() ? '<button class="txt" data-act="instOpen">바탕화면에 추가</button>' : ''}<button class="txt" data-act="out">이 기기에서 나가기</button>`,
+      ${past.length ? `<h2>최근 레슨</h2><ul class="list">${past.slice(0, 3).map(pastRow).join('')}</ul>` : ''}<div id="mn">${mnBtn()}</div>${foot}
+      ${instOff() && instCan() ? '<button class="txt" data-act="instOpen">바탕화면에 추가</button>' : ''}${pwOn ? '<button class="txt" data-tab="pw">비밀번호 바꾸기</button>' : ''}<button class="txt" data-act="out">이 기기에서 나가기</button>`,
     log: () => `<h1>레슨 기록</h1><h2>다가오는 레슨</h2>${next.length ? `<ul class="list">${next.map(l => row(l, reqBtn(l))).join('')}</ul>` : '<div class="empty">예정된 레슨이 없어요</div>'}
       <h2>이번 등록분</h2>${past.length ? `<ul class="list">${past.map(pastRow).join('')}</ul>` : '<div class="empty">아직 지난 레슨이 없어요</div>'}${foot}`,
     note: () => `<h1>레슨 노트</h1><p class="place">코치님이 남겨 주신 내용이에요</p>${[...notes.filter(n => n.pin), ...notes.filter(n => !n.pin)].map((n, i, a) => noteCard(n, canCm(n) && a.findIndex(x => x.k === n.k) === i ? cmBox(n.k) : '')).join('') || '<div class="empty">아직 노트가 없어요</div>'}${foot}`,
+    pw: pwHtml, qa: qaHtml,
   };
   app.className = 'in'; nav.hidden = false;
   app.innerHTML = H[tab](); msg = ''; if (tab === 'note') cmSeen();
-  for (const b of nav.querySelectorAll('button')) b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  for (const b of nav.querySelectorAll('button')) b.dataset.tab === (tab === 'pw' || tab === 'qa' ? 'home' : tab) ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
 }
 
 // ---------- 흐름 ----------
 async function show(r) {
   if (r.key) store.set(token, r.key);
-  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns(), loadRen()]); if (n === seq && view && !form && !cw) draw(); return; }
+  if (r.st === 'ok') { store.last(token); view = r.data; viewAt = r.at; const n = seq; await Promise.all([loadReqs(), loadCms(), loadAns(), loadRen(), loadPw()]); if (n === seq && view && !form && !cw) draw(); return; }
   view = null; (G[r.st] || G.bad)();
 }
 async function boot() {
   const n = ++seq;                                 // 그사이 다른 링크를 열었으면 늦게 온 응답은 버린다
-  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; ren = undefined; renGen++; renBusy = ''; renErr = ''; form = null; cw = null; msg = ''; tab = 'home';
+  token = location.hash.slice(1) || store.last(); view = null; reqs = null; cms = null; ans = null; ansGen++; ansBusy = ''; ansErr = {}; ren = undefined; renGen++; renBusy = ''; renErr = ''; form = null; cw = null; msg = ''; pwSent = ''; tab = 'home';
   if (!token) return G.none();
   if (!location.hash) history.replaceState(null, '', '#' + token);   // 아이폰 홈 화면과 '다른 브라우저로 열기'는 이 주소를 그대로 쓴다
   try {
@@ -328,6 +369,7 @@ document.addEventListener('submit', async e => {
   e.preventDefault();
   if (e.target.dataset.form === 'req') return sendReq(e.target);
   if (e.target.dataset.form === 'cm') return cmSend(e.target);
+  if (e.target.dataset.form === 'pw') return pwSend(e.target);
   const f = e.target, err = document.getElementById('err'), btn = f.querySelector('button'), n = seq;
   const p = document.getElementById('p1').value, p2 = document.getElementById('p2');
   err.textContent = '';

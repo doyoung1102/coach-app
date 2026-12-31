@@ -8,11 +8,13 @@ import * as MV from './member-share.js';
 import * as CLIP from './clip.js';
 import * as HOL from './holiday.js';
 import * as AG from './again.js';
+import { MANNERS, pickOf } from './manner.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
 const DAYS = ['일', '월', '화', '수', '목', '금', '토'];
-const REASONS_MEMBER = ['사정', '부상', '독감', '여행', '출장', '기타'];
-const REASONS_OFF = ['우천', '눈', '한파', '코치사정', '코트보수', '휴가', '공휴일'];
+// 휴강 사유 4가지 (docs/spec/update1.md). 회원 = miss, 나머지 = off. 그 전에 적은 사유(우천, 독감 등)는 적힌 그대로 보인다
+const REASONS_OFF = [['날씨', '비·눈·한파'], ['코치', '코치 사정·코트 보수'], ['공휴일', '']];
+const whyT = l => l.status === 'miss' && l.why === '회원' ? '' : l.why || '';   // "회원 휴강 · 회원"처럼 겹치지 않게
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const won = n => Math.round(+n || 0).toLocaleString('ko-KR') + '원';
@@ -252,8 +254,30 @@ const dayK = s => `${+s.slice(5, 7)}월 ${+s.slice(8)}일`;
 let showDone = false, skipLogin = false, moreView = null, quickAt = 0;
 const groupsRenew = () => gLive().flatMap(g => gPeople(g).filter(p => pLeft(g, p) <= 1).map(p => ({ g, p })));
 const groupsMk = () => gLive().flatMap(g => gWaits(g).map(p => ({ g, p })));
-const dueMembers = () => S.members.filter(m => active(m) && m.due);
-function careCounts() { return { renew: S.members.filter(needRenew).length + groupsRenew().length, makeup: pendingMakeups().length + groupsMk().length, due: dueMembers().length }; }
+const dueMembers = () => S.members.filter(m => active(m) && L.isDue(S, m));
+const groupsDue = () => gLive().flatMap(g => gPeople(g).filter(p => pLeft(g, p) > 1 && L.gPays(S, g, p).some(x => x.un)).map(p => ({ g, p })));
+const dueOnly = () => dueMembers().filter(m => !needRenew(m));   // 재등록할 회원이면 재등록 한 번만 센다
+// 재등록 탭의 상태: 'due' 결제 예정 | 'ask' 의사 확인 중 | 'stop' 이번까지만 | 'done' 결제 완료(이번 달에 받았거나 다음 등록분을 미리 받음) | ''
+const paidThis = ps => ps.filter(p => !p.un && p.date.startsWith(TODAY.slice(0, 7))).sort((a, b) => a.date.localeCompare(b.date)).at(-1);
+function rnStage(m) {
+  if (!active(m)) return '';
+  if (L.isDue(S, m)) return 'due';
+  if (needRenew(m) && !L.paidNext(S, m)) return { go: 'due', stop: 'stop' }[L.rnOf(m)?.a] || 'ask';
+  return L.paidNext(S, m) || paidThis(S.payments.filter(p => p.mid === m.id)) ? 'done' : '';
+}
+const rnStageG = (g, p) => { const ps = L.gPays(S, g, p); return ps.some(x => x.un) ? 'due' : pLeft(g, p) <= 1 ? 'ask' : paidThis(ps) ? 'done' : ''; };
+function renewHtml() {
+  const ms = S.members.map(m => ({ m, k: rnStage(m) })), gs = gLive().flatMap(g => gPeople(g).map(p => ({ g, p, k: rnStageG(g, p) })));
+  const day = d => d ? dayK(d) : '날짜 미정', amt = m => L.unpaid(S, m)[0]?.amt ?? planOf(m.plan)?.f;
+  const sub = (m, k) => k === 'due' ? L.isDue(S, m) ? `${day(L.dueDay(S, m))}${amt(m) ? ' · ' + won(amt(m)) : ''}` : '이어가기로 하심 · 날짜 미정'
+    : k === 'done' ? (x => x ? `${dayK(x.date)} ${x.how || ''} · ${won(x.amt)}` : '')(L.openPrepays(S, m).at(-1) || paidThis(S.payments.filter(p => p.mid === m.id))) + (L.paidNext(S, m) ? ' · 다음 등록분' : '') : undefined;
+  const gsub = (g, p, k) => { const ps = L.gPays(S, g, p), u = ps.find(x => x.un), d = paidThis(ps); return g.name + (k === 'due' ? ` · ${day(u.dueOn)} · ${won(u.amt)}` : k === 'done' ? ` · ${dayK(d.date)} · ${won(d.amt)}` : ` ${DAYS[g.day]}`); };
+  const gRow = ({ g, p, k }) => `<button class="li" data-act="gOne" data-g="${esc(g.id)}" data-i="${g.people.indexOf(p)}"><span class="nm">${esc(p.name)}<small>${esc(gsub(g, p, k))}</small></span><span class="r"><span class="n">${leftG(g, p)}</span></span></button>`;
+  const sec = (k, t, x, c) => { const a = ms.filter(o => o.k === k), b = gs.filter(o => o.k === k), n = a.length + b.length; if (k === 'due') a.sort((x, y) => (L.dueDay(S, x.m) || '9').localeCompare(L.dueDay(S, y.m) || '9'));
+    return !n && k === 'stop' ? '' : `<h2 class="rs"><span class="b ${c}">${t}</span> ${n}명 <small>${x}</small></h2>${a.length ? memList(a.map(o => o.m), '', m => memberRow(m, sub(m, k), waitOf(m) ? waitB(waitOf(m)) : '')) : ''}${b.length ? `<div class="list">${b.map(gRow).join('')}</div>` : ''}${n ? '' : '<p class="meta" style="margin:0 4px 6px">없어요.</p>'}`; };
+  return sec('ask', '의사 확인 중', '남은 1회 이하', 'warn') + sec('due', '결제 예정', '아직 안 받음', 'due') + sec('stop', '이번까지만', '마지막 레슨 뒤 종료', 'plan') + sec('done', '결제 완료', '이번 달 결제 · 다음 등록분', 'ok');
+}
+function careCounts() { return { renew: S.members.filter(needRenew).length + groupsRenew().length, makeup: pendingMakeups().length + groupsMk().length, due: dueOnly().length + groupsDue().length }; }
 const BADGE = { plan: ['예정', 'plan'], ok: ['진행', ''], noshow: ['노쇼·차감', 'noshow'], miss: ['회원 휴강', 'miss'], off: ['휴강', 'off'] };
 // 코치 화면의 "남은 n회". 1회 이하는 빨강, 넘겨 쓰면 "-1회"
 const leftN = m => { const a = leftRaw(m); return `<span class="n">남은 <b class="${a <= 1 ? 'low' : ''}">${a}</b>회</span>`; };
@@ -266,7 +290,7 @@ function mkTxt(l, short) {
 function lessonRow(l, quick) {
   const m = l.mid && mem(l.mid), g = l.gid && grp(l.gid);
   const b = BADGE[l.status] || ['', ''], plan = l.status === 'plan';
-  const sub = [g ? (L.isGm(l) ? L.gmNames(S, l, l.status === 'ok' ? L.gCame(l) : l.who).join(', ') : `${gPeople(g).length}/${g.cap || 8}명`) : '', mkTxt(l), l.why || '', l.memo || ''].filter(Boolean).join(' · ');
+  const sub = [g ? (L.isGm(l) ? L.gmNames(S, l, l.status === 'ok' ? L.gCame(l) : l.who).join(', ') : `${gPeople(g).length}/${g.cap || 8}명`) : '', mkTxt(l), whyT(l), l.memo || ''].filter(Boolean).join(' · ');
   const needMk = m && !isEnd(m) && L.needMk(S, l);
   const li = `<button class="li" data-lesson="${esc(l.id)}"><span class="t">${esc(l.time)}</span><span class="nm">${esc(labelOf(l))}${sub ? `<small ${mkTxt(l) ? 'class="mk2"' : ''}>${esc(sub)}</small>` : ''}</span>
   <span class="r">${numOf(l) ? `<span class="n">${numOf(l)}회차</span>${L.payMark(S, m, l) ? `<span class="n">${esc(L.payMark(S, m, l))}</span>` : ''}` : l.code ? `<span class="n">${esc(l.code)}</span>` : ''}${m && isHold(m) ? '<span class="b hold">보류</span>' : ''}${plan && waitOf(m) && L.inCur(m, l) ? waitB(waitOf(m)) : quick && plan && m ? (L.inCur(m, l) ? leftN(m) : '<span class="n">이전 등록분</span>') : `<span class="b ${b[1]}">${b[0]}${needMk ? '<span class="pc">, 보강 필요</span>' : ''}</span>`}</span></button>`;
@@ -279,13 +303,18 @@ const slotTxt = m => {
 };
 const nextOf = m => S.lessons.filter(l => l.mid === m.id && l.date >= TODAY && l.status === 'plan' && shown(l)).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
 const nextTxt = l => l ? `${l.date === TODAY ? '오늘' : `${md(l.date)} (${DAYS[wdOf(l.date)]})`} ${l.time}` : '';
+// 재등록할 회원의 표시. "결제 예정"은 예정일과 함께 따로 붙으므로 여기서는 이어가기로 답만 한 회원에게만
+function rnB(m) {
+  if (!needRenew(m)) return ''; if (waitOf(m)) return waitB(waitOf(m)); const k = rnStage(m);
+  const t = k === 'due' ? L.isDue(S, m) ? '' : '결제 예정' : { stop: '이번까지만', done: '초과' }[k] || '의사 확인 중'; return t && `<span class="b ${k === 'due' ? 'due' : 'warn'}">${t}</span>`;
+}
 function stBadges(m) {
   if (isEnd(m)) return '<span class="b end">종료</span>';
-  return (isHold(m) ? '<span class="b hold">보류</span>' : '') + (needRenew(m) ? (waitOf(m) ? waitB(waitOf(m)) : `<span class="b warn">${rnS(m)?.k === 'stop' ? '이번까지만' : '재등록'}</span>`) : '') + (m.due ? '<span class="b due">미결제</span>' : '') + ((!isEnd(m) && S.lessons.some(l => l.mid === m.id && !l.gid && L.needMk(S, l))) ? '<span class="b mk">보강</span>' : '');
+  return (isHold(m) ? '<span class="b hold">보류</span>' : '') + rnB(m) + (L.isDue(S, m) ? `<span class="b due">결제 예정${L.dueDay(S, m) ? ' ' + md(L.dueDay(S, m)) : ''}</span>` : '') + ((!isEnd(m) && S.lessons.some(l => l.mid === m.id && !l.gid && L.needMk(S, l))) ? '<span class="b mk">보강</span>' : '');
 }
-function memberRow(m, sub) {
-  if (isPC()) return `<button class="li" data-member="${esc(m.id)}"><span class="nm">${esc(m.name)}</span><span>${esc(sub ?? slotTxt(m))}</span><span>${esc(nextTxt(nextOf(m)) || '-')}</span><span class="n"><b class="${leftRaw(m) <= 1 ? 'low' : ''}">${leftRaw(m)}회</b> / ${esc(m.total || '-')}</span><span class="r">${stBadges(m)}</span></button>`;
-  return `<button class="li m" data-member="${esc(m.id)}"><span class="nm">${esc(m.name)}<small>${esc(sub ?? slotTxt(m))}</small></span><span class="r">${stBadges(m)}${leftN(m)}</span></button>`;
+function memberRow(m, sub, bd = stBadges(m)) {
+  if (isPC()) return `<button class="li" data-member="${esc(m.id)}"><span class="nm">${esc(m.name)}</span><span>${esc(sub ?? slotTxt(m))}</span><span>${esc(nextTxt(nextOf(m)) || '-')}</span><span class="n"><b class="${leftRaw(m) <= 1 ? 'low' : ''}">${leftRaw(m)}회</b> / ${esc(m.total || '-')}</span><span class="r">${bd}</span></button>`;
+  return `<button class="li m" data-member="${esc(m.id)}"><span class="nm">${esc(m.name)}<small>${esc(sub ?? slotTxt(m))}</small></span><span class="r">${bd}${leftN(m)}</span></button>`;
 }
 const listHtml = (arr, fn, empty) => arr.length ? `<div class="list">${arr.map(x => fn(x)).join('')}</div>` : `<div class="empty">${empty}</div>`;
 const memList = (arr, empty, fn = m => memberRow(m)) => arr.length && isPC() ? `<div class="list mt"><div class="mth"><span>이름</span><span>요일 · 시간</span><span>다음 레슨</span><span>남은 횟수</span><span>상태</span></div>${arr.map(fn).join('')}</div>` : listHtml(arr, fn, empty);
@@ -448,7 +477,7 @@ function render() {
   document.querySelectorAll('nav.tab button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
   const M = $('main'), lg = needLogin();
   document.body.classList.toggle('login', lg);
-  $('quote').hidden = tab !== 'today' || isBlank() || !quoteOn();
+  $('quote').hidden = tab !== 'today' || isBlank() || !quoteOn(); showQuote();
   if (lg) { if (!$('lgv')) M.innerHTML = loginHtml(); return; }   // 적고 있던 이메일·비밀번호가 지워지지 않게 그대로 둔다
   const keep = ['aEmail', 'aPw'].map(id => [id, $(id)?.value]).filter(x => x[1]), foc = document.activeElement?.id;
   if (isBlank()) M.innerHTML = welcomeHtml();
@@ -499,7 +528,7 @@ function todayHtml() {
 // 오늘 화면 "챙길 일 N건": 코치님이 하실 일만 센다. 회원 답을 기다리는 공휴일 레슨(wait)은 세지 않고 목록에서만 보인다
 function todo() {
   const c = careCounts(), h = holDays().flatMap(x => x.ls).filter(x => x.st !== 'go'), wait = h.filter(x => x.st === 'ask').length, a = AG.list(S, todayNow());
-  const rn = S.members.filter(renNew), rs = rn.filter(needRenew).length, ov = S.members.filter(m => waitOf(m)?.over && !renNew(m)).length, req = reqTodo().length, cmt = cmtTodo().length, P = [['변경 신청', req], ['새 댓글', cmt], ['공휴일', h.length - wait], ['재등록 답', rn.length], ['재등록 대기 끝', ov], ['재등록', c.renew - ov - rs], ['보강', c.makeup], ['미결제', c.due], ['이전 회원', new Set([...a.tell, ...a.talk, ...a.old, ...a.none].map(x => (x.m || x).id)).size]].filter(x => x[1]);
+  const rn = S.members.filter(renNew), rs = rn.filter(needRenew).length, ov = S.members.filter(m => waitOf(m)?.over && !renNew(m)).length, req = reqTodo().length, cmt = cmtTodo().length, P = [['변경 신청', req], ['새 댓글', cmt], ['공휴일', h.length - wait], ['재등록 답', rn.length], ['재등록 대기 끝', ov], ['재등록', c.renew - ov - rs], ['보강', c.makeup], ['결제 예정', c.due], ['이전 회원', new Set([...a.tell, ...a.talk, ...a.old, ...a.none].map(x => (x.m || x).id)).size]].filter(x => x[1]);
   return { n: P.reduce((s, x) => s + x[1], 0), hot: req + cmt + rn.length > 0 || h.some(x => ['yes', 'no', 'flip'].includes(x.st)), wait, txt: P.map(x => x.join(' ')).join(' · ') };
 }
 function todoBar({ n, hot, wait, txt }) {
@@ -517,11 +546,12 @@ function careHtml(all) {
   const row = (attr, cls, tag, name, txt) => `<button class="li" ${attr}><span class="b ${cls}">${tag}</span><span class="nm">${esc(name)}</span><span class="n">${txt}</span></button>`;
   const rows = [
     ...S.members.filter(m => needRenew(m) || renNew(m)).map(m => ({ m, x: rnS(m), nw: renNew(m) })).map(o => ({ ...o, o: o.nw ? -1 : o.x?.over ? 0 : o.x?.k === 'stop' ? 1 : 2 })).sort((a, b) => a.o - b.o)
-      .map(({ m, x, nw }) => nw ? row(`data-member="${esc(m.id)}"`, 'due', '회원 답', m.name, REN_T[renOf(m).ans]) : row(`data-member="${esc(m.id)}"`, x?.k === 'hold' && !x.over ? 'hold' : 'warn', x?.k === 'hold' ? (x.over ? '대기 끝' : '대기') : '재등록', m.name, x?.k === 'hold' ? (x.over ? '정해 주세요' : x.days ? `${x.days}일 남음` : '오늘까지') : x?.k === 'stop' ? '종료할까요?' : x?.k === 'go' ? '이어가기' : `남은 ${leftRaw(m)}회${x?.a ? ` · ${L.RN_LABEL[x.a]}` : ''}`)),
+      .map(({ m, x, nw }) => nw ? row(`data-member="${esc(m.id)}"`, 'due', '회원 답', m.name, REN_T[renOf(m).ans]) : row(`data-member="${esc(m.id)}"`, x?.k === 'hold' && !x.over ? 'hold' : 'warn', x?.k === 'hold' ? (x.over ? '대기 끝' : '대기') : '재등록', m.name, x?.k === 'hold' ? (x.over ? '정해 주세요' : x.days ? `${x.days}일 남음` : '오늘까지') : x?.k === 'stop' ? '종료할까요?' : L.isDue(S, m) ? `결제 예정${L.dueDay(S, m) ? ' ' + md(L.dueDay(S, m)) : ''}` : x?.k === 'go' ? '이어가기' : `남은 ${leftRaw(m)}회${x?.a ? ` · ${L.RN_LABEL[x.a]}` : ''}`)),
     ...groupsRenew().map(({ g, p }) => row(`data-group="${esc(g.id)}"`, 'warn', '재등록', p.name, esc(g.name))),
     ...pendingMakeups().map(l => row(`data-lesson="${esc(l.id)}" data-sec="mkBox"`, 'mk', '보강', labelOf(l), `${md(l.date)} 휴강`)),
     ...groupsMk().map(({ g, p }) => row(`data-group="${esc(g.id)}"`, 'mk', '보강', p.name, esc(g.name))),
-    ...dueMembers().map(m => row(`data-member="${esc(m.id)}"`, 'due', '미결제', m.name, planOf(m.plan) ? won(planOf(m.plan).f) : ''))];
+    ...dueOnly().map(m => row(`data-member="${esc(m.id)}"`, 'due', '결제 예정', m.name, L.dueDay(S, m) ? dayK(L.dueDay(S, m)) : '날짜 미정')),
+    ...groupsDue().map(({ g, p }) => row(`data-group="${esc(g.id)}"`, 'due', '결제 예정', p.name, esc(g.name)))];
   if (all) return rows.length ? `<div class="list care-l">${rows.join('')}</div>` : '';
   return `<div class="list care-l" style="margin-bottom:16px;padding-bottom:8px"><div class="lh">챙길 회원<small>${rows.length}건</small></div>${rows.slice(0, 8).join('') || '<p class="meta" style="margin:4px 18px 10px">지금은 없어요.</p>'}${rows.length > 8 ? `<button class="fold1" data-act="todoOpen"><span>${rows.length - 8}건 더 보기</span>${IC.r}</button>` : ''}</div>`;
 }
@@ -545,11 +575,11 @@ function weekTable(days, by) {
   if (!times.length) return '<div class="empty">이 주에는 레슨이 없어요.</div>';
   return `<table class="wk"><thead><tr><th>시간</th>${days.map(d => `<th class="${d === TODAY ? 'today' : ''}">${DAYS[wdOf(d)]} ${+d.slice(8)}</th>`).join('')}</tr></thead><tbody>${times.map(t => `<tr><td>${esc(t)}</td>${days.map((d, i) => `<td class="${d === TODAY ? 'today' : ''}">${by[i].filter(l => l.time === t).map(l => `<button class="wc ${l.status}" data-lesson="${esc(l.id)}">${esc(labelOf(l))}<small>${l.status === 'plan' && l.mid && waitOf(mem(l.mid)) && L.inCur(mem(l.mid), l) ? waitTxt(waitOf(mem(l.mid))) : BADGE[l.status]?.[0] || ''}${mkTxt(l) ? `<span>${esc(mkTxt(l, 1))}</span>` : ''}</small></button>`).join('')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 }
-let q = '';
+let q = '', oldEnd = false;                       // oldEnd: 지난 종료 회원을 펼쳐 봄
 function membersHtml() {
   const A = S.members.filter(active), c = careCounts();
   const pp = A.reduce((s, m) => s + m.name.split(',').length, 0), gp = gLive().reduce((s, g) => s + gPeople(g).length, 0);
-  const P = [['', '활동', A.length], ['renew', '재등록', c.renew], ['makeup', '보강', c.makeup], ['due', '미결제', c.due], ['hold', '보류', S.members.filter(isHold).length], ['end', '종료', S.members.filter(isEnd).length]];
+  const P = [['', '활동', A.length], ['renew', '재등록', c.renew + c.due], ['makeup', '보강', c.makeup], ['hold', '보류', S.members.filter(isHold).length], ['end', '종료', S.members.filter(m => isEnd(m) && !AG.endHidden(S, m, TODAY)).length]];
   const add = '<button class="btn pri" data-act="addMember">회원 추가</button>';
   const srch = `<div class="srch grow">${IC.s}<input id="q" placeholder="이름 검색" value="${esc(q)}" aria-label="이름 검색"></div>`;
   return `<div class="hd"><div class="tt"><h1>회원 ${pp + gp}명</h1></div>${isPC() ? srch : ''}${add}</div>${isPC() ? '' : srch}
@@ -564,16 +594,14 @@ function memberListHtml() {
     return (gs.length ? '<h2>그룹반</h2>' + listHtml(gs, groupRow, '') : '') + memList(f, gs.length ? '개인 레슨 회원 중에는 없어요.' : '찾는 회원이 없어요.');
   }
   if (filter === 'hold') return memList(byName(S.members.filter(isHold)), '보류 회원이 없어요.', m => memberRow(m, m.rest));
-  if (filter === 'end') return memList(byName(S.members.filter(isEnd)), '종료한 회원이 없어요.');
-  if (filter === 'due') return memList(dueMembers(), '미결제 회원이 없어요.');
-  if (filter === 'renew') {
-    const gs = groupsRenew();
-    return `<p class="meta" style="margin:0 4px 10px">남은 1회 이하이고 다음 결제 전이거나, 넘겨 쓴 회원이에요.</p>` + memList(S.members.filter(needRenew), '개인 레슨은 없어요.') +
-      (gs.length ? '<h2>그룹반</h2>' + listHtml(gs, ({ g, p }) => `<button class="li" data-group="${esc(g.id)}"><span class="t">${esc(g.time)}</span><span class="nm">${esc(p.name)}<small>${esc(g.name)} ${DAYS[g.day]}</small></span><span class="r"><span class="n">${leftG(g, p)}</span></span></button>`, '') : '');
+  if (filter === 'end') {
+    const es = byName(S.members.filter(isEnd)), old = es.filter(m => AG.endHidden(S, m, TODAY)), sub = m => (e => e ? `${e.slice(0, 4) === TODAY.slice(0, 4) ? '' : e.slice(0, 4) + '년 '}${dayK(e)} 종료` : '종료한 날 모름')(AG.endOf(S, m)), row = m => memberRow(m, sub(m));
+    return memList(es.filter(m => !old.includes(m)), '이번 달에 종료한 회원이 없어요.', row) + (old.length ? `<button class="btn w" style="margin-top:10px" data-act="oldEnd" aria-expanded="${oldEnd}">${oldEnd ? '지난 종료 회원 접기' : `지난 종료 회원 보기 ${old.length}명`}</button>${oldEnd ? `<p class="meta" style="margin:10px 4px">종료한 다음 달 1일부터 여기로 옮겨져요. 누르면 "다시 이어가기"를 할 수 있어요.</p>${memList(old, '', row)}` : ''}` : '');
   }
+  if (filter === 'renew') return renewHtml();
   if (filter === 'makeup') {
     const gs = gLive().filter(g => gWaits(g).length);
-    return `<p class="meta" style="margin:0 4px 10px">휴강 후 아직 보강을 안 잡은 레슨이에요.</p>` + listHtml(pendingMakeups(), l => `<button class="li" data-lesson="${esc(l.id)}" data-sec="mkBox"><span class="t">${md(l.date)}</span><span class="nm">${esc(labelOf(l))}<small>${esc(l.why || '')}</small></span><span class="r"><span class="b mk">보강 잡기</span></span></button>`, '보강할 레슨이 없어요.') +
+    return `<p class="meta" style="margin:0 4px 10px">휴강 후 아직 보강을 안 잡은 레슨이에요.</p>` + listHtml(pendingMakeups(), l => `<button class="li" data-lesson="${esc(l.id)}" data-sec="mkBox"><span class="t">${md(l.date)}</span><span class="nm">${esc(labelOf(l))}<small>${esc(l.status === 'miss' ? ['회원 휴강', whyT(l)].filter(Boolean).join(' · ') : l.why || '')}</small></span><span class="r"><span class="b mk">보강 잡기</span></span></button>`, '보강할 레슨이 없어요.') +
       (gs.length ? '<h2>그룹반</h2>' + listHtml(gs, g => { const pd = gWaits(g); return `<button class="li" data-group="${esc(g.id)}"><span class="t">${esc(g.time)}</span><span class="nm">${esc(g.name)} ${DAYS[g.day]}<small>${pd.map(p => esc(p.name)).join(', ')}</small></span><span class="r">${pd.length >= gMin(g) ? '<span class="b mk">보강 가능</span>' : `<span class="b plan">${pd.length}명 대기</span>`}</span></button>`; }, '') : '');
   }
   const gs = gLive(), nb = '<button class="btn w" style="margin:10px 0" data-act="gNew">그룹반 만들기</button>', ml = memList(byName(S.members.filter(active)), '회원이 없어요. "회원 추가"를 눌러 시작하세요.');
@@ -582,13 +610,13 @@ function memberListHtml() {
 let moreMonth = 0;
 function settle(k) {
   const d = new Date(new Date().getFullYear(), new Date().getMonth() + k, 1), ym = ymd(d).slice(0, 7), P = S.pay;
-  const pays = S.payments.filter(p => p.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
+  const pays = S.payments.filter(p => !p.un && p.date.startsWith(ym)).sort((a, b) => a.date.localeCompare(b.date));
   const tot = pays.reduce((a, p) => a + (+p.amt || 0), 0);
   const held = S.lessons.filter(l => l.date.startsWith(ym) && l.date <= TODAY && HELD.includes(l.status));
   const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
   return { d, pays, tot, held, mins, est: sumV(earnItems(ym)), how: P.mode === 'rate' ? `비율제 ${+P.rate || 0}%${gHow()}` : `시급제 ${won(P.hourly)}` };
 }
-const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + renSetHtml() + hdayHtml() + '<h2>오늘의 명언</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
+const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + renSetHtml() + hdayHtml() + '<h2>오늘의 매너 한 줄</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
 function moreHtml() {
   if (MORE[moreView]) return `<div class="nar"><div class="hd"><button class="ib" data-x="more" data-v="" aria-label="더보기로 돌아가기">${IC.l}</button><div class="tt"><h1>${MORE[moreView][0]}</h1></div></div>${MORE[moreView][1]()}</div>`;
   const s = settle(0), p0 = S.products[0];
@@ -607,7 +635,7 @@ function acctCard() {
 // 결제 내역의 이름. 그룹반 결제는 누르면 그 반원의 결제를 보고 지울 수 있다 (뺀 반원·없앤 반도)
 function gPayBtn(p) {
   const g = p.gid && grp(p.gid), i = g ? g.people.findIndex(x => L.gPid(g, x) === p.pid) : -1, nm = esc(mem(p.mid)?.name || p.name || '');
-  return i < 0 ? nm : `<button class="lk" data-act="gOne" data-g="${esc(g.id)}" data-i="${i}">${nm}</button>`;
+  return p.mid && mem(p.mid) ? `<button class="lk" data-act="pyOpen" data-id="${esc(p.id)}">${nm}</button>` : i < 0 ? nm : `<button class="lk" data-act="gOne" data-g="${esc(g.id)}" data-i="${i}">${nm}</button>`;
 }
 function payHtml() {
   const s = settle(moreMonth), P = S.pay;
@@ -617,6 +645,7 @@ function payHtml() {
   <button class="btn w" data-x="earn" style="margin-top:8px">최근 6개월 · 이번 달 내역 보기</button></div>
   <div class="card"><h2>정산 방식</h2><div class="row"><select id="payMode" class="grow" aria-label="정산 방식"><option value="rate" ${P.mode === 'rate' ? 'selected' : ''}>비율제 (결제액 %)</option><option value="hour" ${P.mode === 'hour' ? 'selected' : ''}>시급제 (시간 × 시급)</option></select><input id="payVal" style="max-width:120px" inputmode="numeric" value="${esc(P.mode === 'rate' ? P.rate : P.hourly)}" aria-label="정산 값"></div>
   ${P.mode === 'rate' ? `<label for="gMode">그룹반 정산</label><div class="row"><select id="gMode" class="grow"><option value="same">개인과 같은 비율</option><option value="rate" ${P.gmode === 'rate' ? 'selected' : ''}>그룹만 다른 비율 (%)</option><option value="fix" ${P.gmode === 'fix' ? 'selected' : ''}>수업 1회당 금액 (원)</option></select>${P.gmode === 'rate' || P.gmode === 'fix' ? `<input id="gVal" style="max-width:120px" inputmode="numeric" value="${esc(P.gmode === 'rate' ? P.grate ?? '' : P.gfix ?? '')}" aria-label="그룹반 정산 값">` : ''}</div><p class="meta" style="margin-bottom:0">${P.gmode === 'fix' ? '반 수업을 진행할 때마다 한 번 쌓여요. 반원 수와는 상관없고, 반원이 낸 결제는 결제 내역에만 보여요.' : '반원이 결제하면 바로 쌓여요.'} 바꾸면 지난달 금액도 이 방식으로 다시 보여요.</p>` : '<p class="meta" style="margin-bottom:0">그룹반 수업도 수업 시간으로 쌓이고, 반원이 낸 결제는 결제 내역에만 보여요.</p>'}</div>
+  ${(u => u.length ? `<div class="card"><h2>아직 안 받은 결제 <small>${u.length}건 · ${won(u.reduce((a, p) => a + (+p.amt || 0), 0))}</small></h2><p class="meta">위 금액에는 들어 있지 않아요.</p>${u.map(p => `<div class="hl"><div>${gPayBtn(p)}<small>${won(p.amt)}${p.dueOn ? ` · ${dayK(p.dueOn)} 예정` : ' · 날짜 미정'}</small></div><button class="btn" data-act="pyGot" data-id="${esc(p.id)}">받았어요</button></div>`).join('')}</div>` : '')(S.payments.filter(p => p.un))}
   ${s.pays.length ? `<div class="card"><h2>결제 내역</h2><table class="tbl">${s.pays.map(p => `<tr><td>${md(p.date)}</td><td>${gPayBtn(p)}</td><td class="meta">${p.gid ? esc(grp(p.gid)?.name || '그룹반') + ' · ' : ''}${esc(planOf(p.plan)?.n || (p.gid ? p.c + '회' : ''))}${p.disc ? ' · ' + esc(p.disc) : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table></div>` : ''}`;
 }
 function prodHtml() {
@@ -660,7 +689,7 @@ function openLesson(id, unlock) {
   const n = numOf(l), cur = L.inCur(m, l);
   const numTxt = l.status === 'plan' ? (cur ? ` · 다음 ${seqNum(m, l)}회차` : '') : n ? ` · ${n}회차` : '';
   // 이번 등록분이 아닌 레슨은 지금 남은 횟수에서 빠지지 않는다는 것을 분명히 보여 준다 (아래 hd)
-  const stTxt = (BADGE[l.status]?.[0] || '') + (l.why ? ' · ' + l.why : '');
+  const stTxt = (BADGE[l.status]?.[0] || '') + (whyT(l) ? ' · ' + whyT(l) : '');
   const lockLine = locked ? `<div class="k">${esc(stTxt)} · ${md(L.procDay(l))} 기록 · 지난 기록은 잠겨 있어요</div><button class="nb" data-act="unlockL" data-id="${esc(l.id)}">지난 기록 고치기</button>`
     : unlock && lockedRaw ? `<div class="k"><b>지난 기록 고치는 중 · 바꾸면 오늘 기록이 돼요</b></div>` : l.status !== 'plan' ? `<div class="k">지금 상태: <b>${esc(stTxt)}</b></div>` : '';
   const c1 = cur && !HELD.includes(l.status) ? ' (1회 차감)' : '';
@@ -680,9 +709,8 @@ const mvBox = l => `<div class="card" id="mvBox" hidden><h2>시간 변경</h2><d
 function openOff(id) {
   const l = S.lessons.find(x => x.id === id); if (!l) return;
   if (L.isLocked(l, todayNow()) && unlockedId !== l.id) return openLesson(l.id);
-  const chips = (st, a) => `<div class="chips">${a.map(r => `<button data-lsr="${st}" data-why="${r}">${r}</button>`).join('')}</div>`;
-  openSheet('왜 쉬나요?', `<p data-sh="lite snug" class="meta hi" style="margin:0">${esc(labelOf(l))} · ${dayK(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}</p>${l.gid ? '' : `<label>회원 사정 <small>보강 대상</small></label>${chips('miss', REASONS_MEMBER)}`}
-  <label>날씨·코치 <small>차감 없음</small></label>${chips('off', REASONS_OFF)}`, { act: 'backL', id: l.id });
+  const bt = (st, r, x) => `<button class="mi" data-lsr="${st}" data-why="${r}"><span>${r}${x ? `<small>${x}</small>` : ''}</span></button>`;
+  openSheet('왜 쉬나요?', `<p data-sh="lite snug" class="meta hi" style="margin:0 0 10px">${esc(labelOf(l))} · ${dayK(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}<br>휴강하면 횟수는 줄지 않아요.</p><div class="list">${l.gid ? '' : bt('miss', '회원', '회원 사정')}${REASONS_OFF.map(([r, x]) => bt('off', r, x)).join('')}</div>`, { act: 'backL', id: l.id });
   $('shBody').dataset.lesson = l.id;
 }
 function openLessonMore(id) {
@@ -697,7 +725,7 @@ function openLessonMore(id) {
 function openGm(l) {
   const g = grp(l.gid), id = esc(l.id), done = l.status === 'ok', came = L.gCame(l), ps = g.people.filter(p => l.who.includes(L.gPid(g, p)) && (!p.out || came.includes(L.gPid(g, p))));
   const on = p => done ? came.includes(L.gPid(g, p)) : L.gPend(S, g, p) > 0;
-  openSheet(labelOf(l), `<div class="shh"><div class="hi"><div class="k">${dayK(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}–${endT(l.time, l.dur)}${l.status === 'plan' ? '' : `<br>지금 상태: <b>${esc((BADGE[l.status]?.[0] || '') + (l.why ? ' · ' + l.why : ''))}</b>`}</div><div class="lf"><b>${done ? came.length : ps.length}</b>명</div></div>
+  openSheet(labelOf(l), `<div class="shh"><div class="hi"><div class="k">${dayK(l.date)} (${DAYS[wdOf(l.date)]}) ${esc(l.time)}–${endT(l.time, l.dur)}${l.status === 'plan' ? '' : `<br>지금 상태: <b>${esc((BADGE[l.status]?.[0] || '') + (whyT(l) ? ' · ' + whyT(l) : ''))}</b>`}</div><div class="lf"><b>${done ? came.length : ps.length}</b>명</div></div>
   <button class="go" data-act="gmGo" data-id="${id}">보강 진행</button><div class="nbs">${done ? '' : `<button class="nb" data-act="offL" data-id="${id}">휴강</button>`}<button class="nb" data-x="tog" data-v="mvBox">시간 변경</button></div>${l.status !== 'plan' ? '<button class="nb" data-ls="plan">예정으로 되돌리기</button>' : ''}</div>
   <div class="card" style="margin-top:16px"><h2>온 사람 <small>온 사람만 1회 차감돼요</small></h2><div class="list">${ps.map(p => { const k = esc(L.gPid(g, p)), o = on(p); return `<button class="li m" data-gcame="${k}" aria-pressed="${o}"><span class="nm">${esc(p.name)}<small>${!done && !L.gPend(S, g, p) ? '이미 보강했어요 · ' : ''}${leftG(g, p)}</small></span><span class="r"><span class="b ${o ? 'ok' : 'plan'}">${o ? '왔어요' : '안 왔어요'}</span></span></button>`; }).join('') || '<div class="empty">반에 남은 사람이 없어요.</div>'}</div><p class="meta" style="margin-bottom:0">안 온 사람은 차감되지 않고 보강 대기에 남아요.</p></div>
   ${mvBox(l)}
@@ -749,6 +777,68 @@ function openGroupLesson(l) {
 let memTab = 'sum', memId = null;
 const MEM_SUB = [['more', '더 보기'], ['slot', '고정 시간', '매달 레슨이 자동으로 생겨요'], ['att', '출석 그래프', '최근 8주 · 누적 시간'], ['mv', '회원 화면', '미리보기 · 초대 링크'], ['info', '회원 정보 수정', '연락처 · 상태 · 횟수 조정 · 삭제']];   // 회원 창 ⋯ 안
 const dotsHtml = m => { const t = +m.total || 0, a = Math.max(0, leftRaw(m)); return t && t <= 16 ? `<div class="dots" role="img" aria-label="${t}회 중 ${a}회 남음">${[...Array(t)].map((_, i) => `<i class="${i < a ? 'f' : ''}"></i>`).join('')}</div>` : ''; };
+// ---------- 결제 고치기 (docs/spec/update1.md) ----------
+const payRow = p => `<button class="li" data-act="pyOpen" data-id="${esc(p.id)}"><span class="t">${p.un ? p.dueOn ? md(p.dueOn) : '-' : md(p.date)}</span><span class="nm">${won(p.amt)}<small>${esc([planOf(p.plan)?.n, p.un ? '' : p.how, p.next ? '선결제' : '', p.next && p.start && !p.old ? md(p.start) + ' 시작' : '', !p.un && p.dueOn ? md(p.dueOn) + ' 예정이었음' : ''].filter(Boolean).join(' · '))}</small></span><span class="r"><span class="b ${p.un ? 'due' : 'ok'}">${p.un ? '결제 예정' : '받음'}</span></span></button>`;
+let pyMid = '', pyFrom = '';                       // pyFrom: 'mem' 회원 화면에서 열었으면 끝난 뒤 그리로 돌아간다
+const pyGp = p => { const g = p.gid && grp(p.gid), i = g ? g.people.findIndex(x => L.gPid(g, x) === p.pid) : -1; return i < 0 ? null : [g, i]; };
+const pyName = p => mem(p.mid)?.name || p.name || '';
+// got: "받았어요"로 엶 (받은 날을 오늘로), p가 없으면 빠진 결제 추가(mid)
+function openPay(p, { got, mid } = {}) {
+  pyFrom = $('sheet').classList.contains('open') && !$('todoList') ? 'mem' : ''; pyMid = p ? p.mid || '' : mid;
+  const m = mem(pyMid), un = p?.un && !got, how = got || !p ? '카드' : p.how || '미지정', hs = ['카드', '입금', '미지정']; if (!hs.includes(how)) hs.push(how);
+  const P = !p && S.products.filter(x => x.type !== 'group'), pre = p?.next && !p.start, back = pyFrom && (m ? { act: 'pyBack', id: m.id } : pyGp(p) ? { act: 'pyBack', id: p.id } : null);
+  openSheet(p ? got ? '받은 결제 적기' : '결제 고치기' : '빠진 결제 추가', `<p data-sh="lite" class="meta hi" style="margin:0"><b>${esc(p ? pyName(p) : m.name)}</b>${p ? ' · ' + esc([p.gid ? grp(p.gid)?.name : '', planOf(p.plan)?.n, p.gid ? p.c + '회' : '', p.next ? '선결제' : ''].filter(Boolean).join(' · ')) : '<br>받은 돈만 적어요. 남은 횟수는 그대로이고 새 등록분도 시작하지 않아요.'}</p>
+  ${P ? `<label for="pyK">상품</label><select id="pyK">${P.map(x => `<option value="${esc(x.k)}" ${x.k === m.plan ? 'selected' : ''}>${prodN(x)} ${won(x.f)}</option>`).join('')}</select>` : ''}
+  ${pre ? '' : `<label for="pyU">받으셨나요?</label><select id="pyU"><option value="">받았어요</option><option value="1" ${un ? 'selected' : ''}>아직 안 받았어요 (결제 예정)</option></select>`}
+  <div class="g2"><div id="pyDb" ${un ? 'hidden' : ''}><label for="pyD">실제 결제일</label><input type="date" id="pyD" max="${TODAY}" value="${esc(p && !p.un ? p.date : TODAY)}"></div><div><label for="pyO">결제 예정일 <small>선택</small></label><input type="date" id="pyO" value="${esc(p?.dueOn || '')}"></div></div>${!p && m.due ? `<label class="ck"><input type="checkbox" id="pyW"> ${m.dueOn ? dayK(m.dueOn) + '에 ' : ''}받기로 한 결제예요</label>` : ''}
+  <div class="g2"><div id="pyHb" ${un ? 'hidden' : ''}><label for="pyH">결제 방법</label><select id="pyH">${hs.map(x => `<option ${x === how ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div><div><label for="pyA">금액 (원)</label><input id="pyA" inputmode="numeric" value="${esc(p ? p.amt ?? '' : planOf(m.plan)?.f || '')}"></div></div>
+  <button class="btn pri w" style="margin-top:16px" data-act="pySave" data-id="${esc(p?.id || '')}">저장</button>${p ? `<button class="btn dan w" style="margin-top:8px" data-act="pyDel" data-id="${esc(p.id)}">결제 지우기</button>` : ''}`, back);
+}
+const pyEnd = p => { save(); render(); const m = mem(pyMid), g = !m && p && pyGp(p); if (!pyFrom) return closeSheet(); if (m) { memTab = 'pay'; openMember(m.id); } else if (g) openGP(...g); else closeSheet(); };
+const pyAgain = p => { if (!$('sheet').classList.contains('open')) return; const m = mem(p.mid), g = !m && pyGp(p); if (m && memId === m.id && document.querySelector('#shBody .seg')) openMember(m.id); else if (g && $('gLeftV')) openGP(...g); };
+// 지난달·다음 달 정산이 달라지면 저장 전에 알린다. a: 전, z: 뒤 (없으면 null)
+function pyMonths(a, z) {
+  const M = {}, put = (p, k) => { if (!p || p.un) return; const x = M[p.date.slice(0, 7)] ||= { t: 0, s: 0 }; x.t += k * (+p.amt || 0); x.s += k * payShare(p); }; put(a, -1); put(z, 1);
+  return Object.entries(M).filter(([, x]) => x.t).sort().map(([ym, x]) => ({ ym, s: `${+ym.slice(5)}월 결제 합계가 ${won(Math.abs(x.t))} ${x.t > 0 ? '늘어요' : '줄어요'}.${x.s ? ` 예상 내 수입은 ${won(Math.abs(x.s))} ${x.s > 0 ? '늘어요' : '줄어요'}.` : ''}` }));
+}
+async function pySave(id) {
+  const p = id && S.payments.find(x => x.id === id); if (id && !p) { closeSheet(); return toast('그사이 지워진 결제예요'); }
+  const m = !p && mem(pyMid); if (!p && !m) return closeSheet();
+  const un = $('pyU')?.value === '1', date = $('pyD').value, on = $('pyO').value, amt = gpNum('pyA'), how = $('pyH').value;
+  if (!un && !date) { toast('실제 결제일을 골라 주세요'); return $('pyD').focus(); }
+  if (!un && date > todayNow()) { toast('실제 결제일은 오늘까지만 고를 수 있어요. 아직이면 "아직 안 받았어요"를 골라 주세요'); return $('pyD').focus(); }
+  if (amt == null) { toast('금액을 숫자로 적어 주세요'); return $('pyA').focus(); }
+  const v = { un: un || undefined, date: un ? on || (p?.un ? p.date : todayNow()) : date, dueOn: on || undefined, amt, how: un ? p?.how === 'later' ? '미지정' : p?.how || '미지정' : how };
+  const was0 = !p && !un && !!$('pyW')?.checked && m.due;   // 예정했던 결제를 적는 것인지는 코치님이 고른다. 옛 결제를 적을 때 예정 표시가 사라지지 않게
+  const why = [], mo = pyMonths(p, { ...(p || {}), ...v }); if (mo.some(x => x.ym !== TODAY.slice(0, 7))) why.push(...mo.map(x => x.s));   // 이번 달 안에서만 바뀌면 묻지 않는다
+  if (!p && !un && S.payments.some(x => x.mid === m.id && !x.un && x.date === date && +x.amt === amt)) why.unshift(`${dayK(date)}에 같은 금액의 결제가 이미 있어요.`);
+  if (!amt && (!p || +p.amt)) why.unshift('금액이 0원이에요.');
+  if (why.length && await ask(why, { okLabel: '저장', title: '이렇게 저장할까요?' }) !== 'ok') return;
+  if (p ? !S.payments.includes(p) : !S.members.includes(m)) return toast('그사이 내용이 바뀌었어요. 다시 열어 주세요');
+  if (!p) {
+    const due = was0, dueOn = m.dueOn, n = L.payAdd(S, m, { ...v, plan: $('pyK').value }); if (!n) return;
+    if (due) L.setDue(S, m, false); pyEnd(n);
+    return toast(`${m.name} ${un ? '결제 예정' : '결제'} ${won(amt)}을 적었어요${due ? ' · 결제 예정 표시를 지웠어요' : ''}`, () => { if (!L.payDel(S, n, { via: 'undo' })) return false; if (due) L.setDue(S, m, true, dueOn, { via: 'undo' }); save(); render(); pyAgain(n); }, null, `${m.name} 결제 추가 취소`);
+  }
+  const was = L.payEdit(S, p, v); if (!was) { pyEnd(p); return toast('바뀐 것이 없어요'); }
+  pyEnd(p); return toast(`${pyName(p)} 결제를 ${was.un && !un ? '받은 것으로 적었어요' : '고쳤어요'}`, () => { if (!L.payEdit(S, p, was, { via: 'undo' })) return false; save(); render(); pyAgain(p); }, null, `${pyName(p)} 결제 고치기 취소`);
+}
+async function pyDel(id) {
+  const p = S.payments.find(x => x.id === id); if (!p) return closeSheet(); const m = mem(p.mid), g = pyGp(p), pp = g && g[0].people[g[1]];
+  const ls = [`${pyName(p)} · ${p.un ? '결제 예정' : dayK(p.date)} · ${won(p.amt)}`, p.gid ? `산 횟수 ${p.c}회도 함께 빠져요.${pp ? ` 남은 횟수가 ${pLeft(g[0], pp)}회에서 ${pLeft(g[0], pp) - p.c}회가 돼요.` : ''}` : `남은 횟수는 그대로예요.${p.next && !p.start ? ' 미리 받은 결제라, 지우면 다 쓴 뒤 새 등록분이 저절로 시작되지 않아요.' : ''}`, ...pyMonths(p, null).map(x => x.s)];
+  if (await ask(ls, { okLabel: '지우기', title: '이 결제를 지울까요?' }) !== 'ok') return;
+  if (p.gid ? !g || !L.gPayDel(S, g[0], pp, p) : !L.payDel(S, p)) return toast('그사이 내용이 바뀌었어요. 다시 열어 주세요');
+  pyEnd(p); toast(`${pyName(p)} 결제 ${won(p.amt)} 기록을 지웠어요`, () => { if (p.gid ? !S.groups.includes(g[0]) : !S.members.includes(m)) return false; if (p.gid) L.gPay(S, g[0], pp, { ...p, today: p.date, back: true }); else L.payBack(S, p); save(); render(); pyAgain(p); }, null, `${pyName(p)} 결제를 다시 넣었어요`);
+}
+document.addEventListener('change', e => {
+  const t = e.target, later = t.value === 'later';
+  if (t.id === 'pyW' && t.checked && !$('pyO').value) $('pyO').value = mem(pyMid)?.dueOn || '';
+  if (t.id === 'pyU') { const un = t.value === '1'; $('pyDb').hidden = un; $('pyHb').hidden = un; }
+  if (t.id === 'pyK') $('pyA').value = planOf(t.value)?.f || '';
+  if (t.id === 'rHow') { const x = $('rDate'); $('rDay').querySelector('label').innerHTML = later ? '결제 예정일 <small>선택</small>' : '실제 결제일'; x.max = later ? '' : TODAY; x.value = later ? mem(memId)?.dueOn || '' : TODAY; }
+  if (t.id === 'rSrc') { $('rDay').hidden = t.value === 'pre'; $('rHow').hidden = t.value === 'pre'; }
+  if (t.id === 'gpH' && $('gpW')) { $('gpWb').hidden = t.value === 'none'; $('gpWb').querySelector('label').innerHTML = later ? '결제 예정일 <small>선택</small>' : '실제 결제일'; $('gpW').max = later ? '' : TODAY; $('gpW').value = later ? '' : TODAY; }
+});
 function openMember(id, to) {
   const m = id ? mem(id) : null;
   if (id !== memId) { memTab = 'sum'; cmtNew.clear(); } memId = id; if (to) memTab = to;
@@ -773,14 +863,17 @@ function openMember(id, to) {
   <p class="meta" style="margin-bottom:0">고정 시간을 넣으면 매달 레슨이 자동으로 생겨요. 지우면 오늘 이후 예정 레슨이 빠져요.</p></div>`)}
   ${pan('mv', `<div class="card" id="mbView" data-mid="${esc(m.id)}">${mvCard(m)}</div>`)}
   ${pan('att', attHtml(m))}
-  ${pan('pay', `<div class="card"><h2>${lr >= 1 ? '다음 등록분 결제' : '재등록 · 결제'}</h2><select id="rPlan" aria-label="상품">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m.plan === p.k ? 'selected' : ''}>${prodN(p)} ${won(p.f)}</option>`).join('')}</select>
+  ${pan('pay', `${L.unpaid(S, m).length ? `<div class="card"><h2>아직 안 받은 결제</h2>${L.unpaid(S, m).map(p => `<div class="hl"><div>${won(p.amt)}<small>${p.dueOn ? dayK(p.dueOn) + ' 예정' : '날짜 미정'} · 아직 안 받음</small></div><button class="btn pri" data-act="pyGot" data-id="${esc(p.id)}">받았어요</button></div>`).join('')}</div>` : ''}<div class="card"><h2>${lr >= 1 ? '다음 등록분 결제' : '재등록 · 결제'}</h2><select id="rPlan" aria-label="상품">${S.products.filter(p => p.type !== 'group').map(p => `<option value="${esc(p.k)}" ${m.plan === p.k ? 'selected' : ''}>${prodN(p)} ${won(p.f)}</option>`).join('')}</select>
   ${(S.discounts || []).length ? `<div class="chips" style="margin-top:8px">${S.discounts.map((x, i) => `<button data-rdisc="${i}">${esc(x.n)} ${x.v}%</button>`).join('')}</div>` : ''}
   ${pre && lr <= 0 ? `<label for="rSrc">결제</label><select id="rSrc"><option value="pre">${md(pre.date)} 선결제로 시작 (새 결제 없음)</option><option value="new">새로 결제 받기</option></select>` : ''}
-  <div class="row" style="margin-top:8px;flex-wrap:nowrap"><select id="rHow" style="width:92px" aria-label="결제 방법"><option>카드</option><option>입금</option></select><button class="btn ball grow" style="padding:0 6px" data-act="renew" data-id="${esc(m.id)}">${lr >= 1 ? '결제 기록 (다음 등록분)' : pre ? '새 등록분 시작' : '결제 · 새 등록분 시작'}</button></div>
+  <div id="rDay"><label for="rDate">실제 결제일</label><input type="date" id="rDate" max="${TODAY}" value="${TODAY}"></div>
+  <div class="row" style="margin-top:8px;flex-wrap:nowrap"><select id="rHow" style="width:${lr >= 1 ? 92 : 118}px" aria-label="결제 방법"><option>카드</option><option>입금</option>${lr >= 1 ? '' : '<option value="later">나중에 받기</option>'}</select><button class="btn ball grow" style="padding:0 6px" data-act="renew" data-id="${esc(m.id)}">${lr >= 1 ? '결제 기록 (다음 등록분)' : pre ? '새 등록분 시작' : '결제 · 새 등록분 시작'}</button></div>
   ${lr >= 1 && !pre ? `<p class="meta hi">남은 ${lr}회가 있어요. 결제하면 지금 등록분은 원래대로 끝까지 차감하고, 다 쓴 다음 레슨부터 새 등록분(1회차)이 시작돼요.</p>` : ''}
   ${pre && lr >= 0 ? `<p class="meta hi">${md(pre.date)} 다음 등록분 결제가 있어요. ${lr ? `남은 ${lr}회를 다 쓰면 ` : ''}다음 레슨을 진행·노쇼 처리할 때 새 등록분(1회차)이 자동으로 시작되고 그 레슨에 결제 표시가 붙어요.</p>` : ''}
-  <div class="row" style="margin-top:8px">${lr >= 1 ? '' /* 남은 1회 이상: 위 "결제 기록 (다음 등록분)" 하나로 (상품·할인·수단을 고름) */ : `<select id="pHow" style="width:104px" aria-label="선결제 결제 방법"><option value="미지정">미지정</option><option>카드</option><option>입금</option></select><button class="btn grow" data-act="payNext" data-id="${esc(m.id)}">다음 등록분 미리 결제</button>`}<button class="btn grow" data-act="toggleDue" data-id="${esc(m.id)}">${m.due ? '미결제 해제' : '결제예정 표시'}</button></div></div>
-  <div class="card"><h2>결제 내역</h2>${pays.length ? `<table class="tbl">${pays.slice(0, 6).map(p => `<tr><td>${md(p.date)}</td><td>${esc(p.how || '')}${p.next && p.how !== '선결제' ? ' · 선결제' : ''}${p.next && p.start ? ` (${md(p.start)} 시작)` : ''}</td><td class="num">${won(p.amt)}</td></tr>`).join('')}</table>` : '<p class="meta">아직 결제 기록이 없어요.</p>'}</div>
+  <div class="row" style="margin-top:8px">${lr >= 1 ? '' /* 남은 1회 이상: 위 "결제 기록 (다음 등록분)" 하나로 (상품·할인·수단을 고름) */ : `<select id="pHow" style="width:104px" aria-label="선결제 결제 방법"><option value="미지정">미지정</option><option>카드</option><option>입금</option></select><button class="btn grow" data-act="payNext" data-id="${esc(m.id)}">다음 등록분 미리 결제</button>`}</div></div>
+  <div class="card"><h2>결제 예정일</h2>
+  <label for="dDate" style="margin-top:0">다음 결제 <small>${m.due ? m.dueOn ? '' : '날짜 미정으로 표시 중' : '선택'}</small></label><div class="row" style="flex-wrap:nowrap"><input type="date" id="dDate" class="grow" style="width:0" value="${esc(m.dueOn || '')}"><button class="btn" data-act="dueSet" data-id="${esc(m.id)}">${m.due ? '고치기' : '표시하기'}</button>${m.due ? `<button class="btn" data-act="dueOff" data-id="${esc(m.id)}">지우기</button>` : ''}</div><p class="meta" style="margin-bottom:0">결제를 기록하면 저절로 지워져요.</p></div>
+  <div class="card"><h2>결제 내역 ${pays.length ? `<small>${pays.length}건 · 누르면 고칠 수 있어요</small>` : ''}</h2>${pays.length ? `<div class="pyl">${pays.slice(0, 5).map(payRow).join('')}</div>${pays.length > 5 ? `<details class="fold"><summary>지난 결제 ${pays.length - 5}건 더 보기</summary><div class="pyl">${pays.slice(5).map(payRow).join('')}</div></details>` : ''}` : '<p class="meta">아직 결제 기록이 없어요.</p>'}<button class="btn w" style="margin-top:10px" data-act="pyAdd" data-id="${esc(m.id)}">빠진 결제 추가</button></div>
   ${histBlock(L.memberHist(S, m.id).slice(0, 30), '횟수 기록 <small>재등록·정산·조정·삭제·옮기기</small>') || '<p class="meta">아직 횟수 기록이 없어요.</p>'}`)}
   ${pan('note', `<div class="card"><label for="nTxt" style="margin-top:0">오늘 노트</label><input id="nTxt" placeholder="배운 것, 숙제"><div id="clipBox" data-mid="${esc(m.id)}">${clipBox(m)}</div><details class="fold" style="margin-top:12px"><summary>유튜브 등 영상 링크로 넣기</summary><label for="nVid">영상 링크</label><input id="nVid" placeholder="https://" inputmode="url"></details><button class="btn pri w" style="margin-top:12px" id="nSave" data-act="addNote" data-id="${esc(m.id)}">노트 저장</button><p class="meta" id="mbNote" style="margin-bottom:0">${mvNote(m)}</p></div>
   <div class="card"><h2>지난 노트</h2><div id="noteList" data-mid="${esc(m.id)}">${noteList(m)}</div></div>`)}
@@ -837,9 +930,9 @@ function openGroup(id) {
 // 반원 한 명: 결제 내역, 남은 횟수 고치기, 반에서 빼기
 function openGP(g, i) {
   const p = g.people[i], n = pLeft(g, p), k = L.gPid(g, p), I = `data-g="${esc(g.id)}" data-i="${i}"`, pays = L.gPays(S, g, p).sort((a, b) => b.date.localeCompare(a.date));
-  const days = pays.map(x => x.date), twice = days.find((d, j) => days.indexOf(d) !== j);
+  const days = pays.filter(x => !x.un).map(x => x.date), twice = days.find((d, j) => days.indexOf(d) !== j);
   openSheet(p.name, `<div class="shh"><div class="hi"><div class="k">${esc(g.name)}</div><div class="lf">${n < 0 ? `<b class="over">${-n}회 초과</b>` : `남은 <b>${n}</b>회`}</div></div>${p.out || g.end ? `<div class="k"><b>${p.out ? '반에서 뺀 반원이에요' : '없앤 반이에요'}</b></div>` : `<button class="go" data-act="gRenew" ${I}>재등록 · 결제 기록</button>`}</div>
-  <div class="card"><h2>결제 내역 ${pays.length ? `<small>${pays.length}건 · ${won(pays.reduce((a, x) => a + (+x.amt || 0), 0))}</small>` : ''}</h2>${twice ? `<p class="over" style="margin:0 0 8px">${dayK(twice)} 결제가 2건이에요. 한 번만 받으셨으면 하나를 지워 주세요.</p>` : ''}${pays.map(x => `<div class="hl"><div>${dayK(x.date)} · ${won(x.amt)}<small>${esc([planOf(x.plan)?.n, x.c + '회', x.how].filter(Boolean).join(' · '))}</small></div><button class="btn dan" data-act="gPayDel" data-id="${esc(x.id)}" ${I}>지우기</button></div>`).join('') || '<p class="meta" style="margin:0">적어 둔 결제가 없어요. 예전에 누른 재등록은 금액이 남아 있지 않아 비워 뒀어요.</p>'}</div>
+  <div class="card"><h2>결제 내역 ${pays.length ? `<small>${pays.length}건 · ${won(pays.reduce((a, x) => a + (+x.amt || 0), 0))}</small>` : ''}</h2>${twice ? `<p class="over" style="margin:0 0 8px">${dayK(twice)} 결제가 2건이에요. 한 번만 받으셨으면 하나를 지워 주세요.</p>` : ''}${pays.map(x => `<div class="hl"><div>${x.un ? (x.dueOn ? dayK(x.dueOn) + ' 예정' : '날짜 미정') : dayK(x.date)} · ${won(x.amt)}<small>${esc([planOf(x.plan)?.n, x.c + '회', x.un ? '아직 안 받음' : x.how].filter(Boolean).join(' · '))}</small></div>${x.un ? `<button class="btn pri" data-act="pyGot" data-id="${esc(x.id)}">받았어요</button>` : ''}<button class="btn" data-act="pyOpen" data-id="${esc(x.id)}">고치기</button></div>`).join('') || '<p class="meta" style="margin:0">적어 둔 결제가 없어요. 예전에 누른 재등록은 금액이 남아 있지 않아 비워 뒀어요.</p>'}</div>
   <div class="card"><label for="gLeftV" style="margin-top:0">남은 횟수 고치기</label><div class="row" style="flex-wrap:nowrap"><input id="gLeftV" class="grow" style="width:0" maxlength="4" value="${n}"><button class="btn" data-act="gLeft" ${I}>고치기</button></div><p class="meta" style="margin-bottom:0">결제 금액과 정산은 그대로예요.</p></div>
   ${histBlock((S.hist || []).filter(e => e.gid === g.id && e.pid === k).reverse())}
   ${p.out ? (g.end ? '' : `<button class="btn w" style="margin-top:12px" data-act="gIn" ${I}>반에 다시 넣기</button>`) : `<button class="btn line w" style="margin-top:12px" data-act="gOut" ${I}>반에서 빼기</button>`}`, { act: 'gBack', id: g.id });
@@ -850,7 +943,7 @@ function openGPay(g, p) {
   openSheet(p ? `${p.name} 재등록` : '반원 추가', `${p ? '' : '<label for="gpN" style="margin-top:0">이름</label><input id="gpN" maxlength="30">'}
   ${P.length ? `<label for="gpK">상품</label><select id="gpK">${P.map(x => `<option value="${esc(x.k)}" ${x === cur ? 'selected' : ''}>${prodN(x)} ${won(x.f)}</option>`).join('')}</select>` : `<p class="meta hi">그룹 상품이 아직 없어요. 만들어 두면 횟수와 금액이 저절로 채워져요.</p><button class="btn w" data-act="gProd">그룹 상품 만들기</button>`}
   <div class="g2"><div><label for="gpC">횟수</label><input id="gpC" inputmode="numeric" maxlength="3" value="${esc(cur?.c ?? 4)}"></div><div><label for="gpA">받은 금액 (원)</label><input id="gpA" inputmode="numeric" value="${esc(cur?.f || '')}"></div></div>
-  <label for="gpH">결제 방법</label><select id="gpH"><option>카드</option><option>입금</option>${p ? '' : '<option value="none">전에 받음 (결제 기록 안 함)</option>'}</select>
+  <label for="gpH">결제 방법</label><select id="gpH"><option>카드</option><option>입금</option><option value="later">나중에 받기 (결제 예정)</option>${p ? '' : '<option value="none">전에 받음 (결제 기록 안 함)</option>'}</select><div id="gpWb"><label for="gpW">실제 결제일</label><input type="date" id="gpW" max="${TODAY}" value="${TODAY}"></div>
   ${!p && gToday(g) ? '<label for="gpD">오늘 진행한 수업에도 왔나요?</label><select id="gpD"><option value="1">왔어요 (오늘 1회 빠짐)</option><option value="">안 왔어요 (다음 수업부터)</option></select>' : ''}
   <p class="meta hi" id="gpT" role="status" data-l="${p ? pLeft(g, p) : ''}"></p>
   <button class="btn pri w" data-act="gPaySave" data-g="${esc(g.id)}" data-i="${p ? g.people.indexOf(p) : ''}">${p ? '재등록하고 결제 기록' : '반원 추가'}</button>`, { act: 'gBack', id: g.id });
@@ -861,7 +954,7 @@ const gpNum = id => { const v = $(id).value.replace(/[,\s원회]/g, ''); return 
 function gpTxt() {
   const t = $('gpT'); if (!t) return;
   const none = $('gpH').value === 'none', c = gpNum('gpC'), a = gpNum('gpA'), l = t.dataset.l; $('gpA').disabled = none;
-  const mine = none || a == null ? 0 : payShare({ gid: 'x', amt: a });
+  const mine = none || $('gpH').value === 'later' || a == null ? 0 : payShare({ gid: 'x', amt: a });
   t.textContent = c == null ? '횟수를 숫자로 적어 주세요.' : (l === '' ? ($('gpD')?.value ? `오늘 1회를 빼고 남은 ${c - 1}회로 시작해요.` : `${c}회로 시작해요.`) : +l < 0 ? `넘겨 쓴 ${-l}회를 빼고 남은 ${+l + c}회가 돼요.` : `남은 ${l}회 + ${c}회 = ${+l + c}회가 돼요. 기다리는 보강도 그대로예요.`) + (mine ? ` 내 수입 +${won(mine)}` : '');
 }
 document.addEventListener('input', e => { if (/^gp[CAH]$/.test(e.target.id)) gpTxt(); });
@@ -875,18 +968,19 @@ async function gPaySave(g, p) {
   if (!c || c > 200) { toast('횟수는 1부터 200까지 숫자로 적어 주세요'); return $('gpC').focus(); }
   if (amt == null) { toast('받은 금액을 숫자로 적어 주세요'); return $('gpA').focus(); }
   if (p && L.payBlocked(p)) { if (!undo) toast('방금 처리했어요'); return; }
+  const un = how === 'later', day = $('gpW').value; if (!none && !un && (!day || day > todayNow())) { toast(day ? '실제 결제일은 오늘까지만 고를 수 있어요' : '실제 결제일을 골라 주세요'); return $('gpW').focus(); }
   const why = [];
   if (isNew && gPeople(g).some(x => x.name === nm)) why.push(`이 반에 이미 ${nm}님이 있어요.`);
   if (isNew && gPeople(g).length >= (+g.cap || 8)) why.push(`정원 ${+g.cap || 8}명이 다 찼어요.`);
-  if (p && L.gPays(S, g, p).some(x => x.date === todayNow())) why.push(`${nm}님은 오늘 이미 결제 기록이 있어요.`);
+  if (p && !un && L.gPays(S, g, p).some(x => !x.un && x.date === day)) why.push(`${nm}님은 ${day === todayNow() ? '오늘' : dayK(day)} 이미 결제 기록이 있어요.`);
   if (!none && !amt) why.push('받은 금액이 0원이에요.');
   if (why.length && await ask([...why, '그래도 기록할까요?'], { okLabel: '그래도 기록' }) !== 'ok') return;
   if (!S.groups.includes(g) || (p && !g.people.includes(p))) return toast('그사이 내용이 바뀌었어요. 다시 열어 주세요');
   const l0 = isNew ? 0 : pLeft(g, p);
   if (isNew) { p = { id: uid('g'), name: nm, base: 0, since: $('gpD') && !$('gpD').value ? addDays(TODAY, 1) : TODAY > (g.since || '') ? TODAY : g.since, total: none ? c : 0, abs: [], mk: [] }; g.people.push(p); }
-  const pay = none ? null : L.gPay(S, g, p, { plan, how, amt, c, today: todayNow() }); if (!none && !pay) return;
+  const pay = none ? null : L.gPay(S, g, p, un ? { plan, how: '미지정', amt, c, today: day || todayNow(), un, dueOn: day } : { plan, how, amt, c, today: day }); if (!none && !pay) return;
   save(); render(); openGroup(g.id);
-  const earn = pay && payShare(pay) ? ` · 💰 내 수입 +${won(payShare(pay))}` : '';
+  const earn = pay && !pay.un && payShare(pay) ? ` · 💰 내 수입 +${won(payShare(pay))}` : '';
   toast(isNew ? `${nm}님을 넣었어요 · 남은 ${pLeft(g, p)}회${earn}` : `${nm} 재등록 · ${won(amt)} · 남은 ${l0} → ${pLeft(g, p)}회${earn}`, () => {
     if (!S.groups.includes(g)) return false;
     if (pay) L.gPayDel(S, g, p, pay, { via: 'undo' }); if (isNew) L.gOut(S, g, p, TODAY);
@@ -934,6 +1028,7 @@ function msgText(kind, m, l) {
   return {
     remind: `${nm}님, ${when} 레슨 잊지 마세요 🎾 (남은 ${m ? leftOf(m) : '-'}회)`,
     rain: `${nm}님, ${when} 레슨은 날씨로 휴강하고 보강으로 진행할게요. 편하신 날짜 알려주세요!`,
+    coach: `${nm}님, ${when} 레슨은 제 쪽 사정으로 휴강하게 됐어요. 죄송합니다. 횟수는 줄지 않아요. 보강 가능하신 날짜 알려주세요!`,
     hol: `${nm}님, ${when} 레슨은 공휴일이라 쉬어 갈게요. 횟수는 줄지 않아요. 보강을 원하시면 편하신 날짜 알려주세요!`,
     makeup: `${nm}님, 지난번 빠진 레슨 보강 일정 잡아드리려고요. 가능하신 날짜·시간 알려주세요 🙂`,
     noshow: `${nm}님, ${when} 레슨은 회사 시스템상 당일취소가 어려워서 차감되었습니다!`,
@@ -955,8 +1050,8 @@ document.addEventListener('click', async e => {
   const d = b.dataset;
   if ('close' in d) return jrFresh() ? undefined : closeSheet();
   if (b.closest('#todoList')) fromTodo = true;
-  if (d.tab) { tab = d.tab; filter = null; q = ''; moreView = null; closeSheet(); window.scrollTo(0, 0); render(); return scrollGridToday(); }
-  if (d.filter !== undefined) { filter = d.filter || null; q = ''; if (tab !== 'members') { tab = 'members'; window.scrollTo(0, 0); } return render(); }
+  if (d.tab) { tab = d.tab; filter = null; oldEnd = false; q = ''; moreView = null; closeSheet(); window.scrollTo(0, 0); render(); return scrollGridToday(); }
+  if (d.filter !== undefined) { oldEnd = false; filter = d.filter || null; q = ''; if (tab !== 'members') { tab = 'members'; window.scrollTo(0, 0); } return render(); }
   if (d.day) { curDate = d.day === '0' ? TODAY : addDays(curDate, +d.day); return render(); }
   if (d.week) { weekBase = addDays(weekBase, 7 * +d.week); return render(); }
   if (d.mm) { moreMonth += +d.mm; return render(); }
@@ -1020,7 +1115,7 @@ document.addEventListener('click', async e => {
     case 'rainMenu': {
       const ls = S.lessons.filter(l => l.date === curDate && l.status === 'plan' && shown(l)).sort((x, y) => x.time.localeCompare(y.time));
       return openSheet('날씨·코치 휴강', `<label>휴강할 레슨</label><div class="chips">${ls.map(l => `<button data-pick="${esc(l.id)}" class="on">${esc(l.time)} ${esc(labelOf(l))}</button>`).join('')}</div>
-      <label>사유</label><div class="chips">${REASONS_OFF.map(r => `<button data-act="rainDo" data-why="${r}">${r}로 휴강</button>`).join('')}</div>`);
+      <label>사유</label><div class="chips">${REASONS_OFF.map(([r]) => `<button data-act="rainDo" data-why="${r}">${r}</button>`).join('')}</div>`);
     }
     case 'rainDo': { const ids = [...document.querySelectorAll('[data-pick].on')].map(x => x.dataset.pick); closeSheet(); return markMany(S.lessons.filter(l => ids.includes(l.id)), 'off', d.why, 'rain'); }
     case 'addLesson': return openAddLesson(d.id);
@@ -1070,7 +1165,7 @@ document.addEventListener('click', async e => {
       unlockedId = null; save(); closeSheet(); render();
       return toast('레슨을 지웠어요', () => { L.undeleteLesson(S, lid, i); if (sk) sk.skip = (sk.skip || []).filter(x => !skD.includes(x)); save(); render(); }, null, `${labelOf(lid)} ${md(lid.date)} 레슨 삭제 취소 (레슨 다시 살림)`);
     }
-    case 'msgFor': { const m = mem(lid.mid); return showText('메시지', msgText(lid.status === 'off' ? (lid.why === '공휴일' ? 'hol' : 'rain') : lid.status === 'miss' ? 'makeup' : lid.status === 'noshow' ? 'noshow' : 'remind', m, lid)); }
+    case 'msgFor': { const m = mem(lid.mid); return showText('메시지', msgText(lid.status === 'off' ? (lid.why === '공휴일' ? 'hol' : ['코치', '코치사정', '코트보수', '휴가'].includes(lid.why) ? 'coach' : 'rain') : lid.status === 'miss' ? 'makeup' : lid.status === 'noshow' ? 'noshow' : 'remind', m, lid)); }
     case 'addMember': return openMember(null);
     case 'saveMember': {
       const name = $('fName').value.trim(); if (!name) return $('fName').focus();
@@ -1122,7 +1217,8 @@ document.addEventListener('click', async e => {
       // 2초 안에 다시 누르면 무시 (처리 코드 logic.js에서도 한 번 더 막음). 되돌리기 토스트가 떠 있으면 덮지 않음
       if (L.payBlocked(m)) { if (!undo) toast('방금 처리했어요'); return; }
       const today = todayNow(), lr = leftRaw(m), early = lr >= 1;
-      const src = $('rSrc')?.value, how = $('rHow').value, planK = $('rPlan').value;
+      const src = $('rSrc')?.value, usePre = lr <= 0 && src !== 'new' && L.openPrepays(S, m).length > 0, un = !usePre && !early && $('rHow').value === 'later', how = un ? '미지정' : $('rHow').value, planK = $('rPlan').value, day = $('rDate').value;
+      if (!usePre && !un && (!day || day > today)) { toast(day ? '실제 결제일은 오늘까지만 고를 수 있어요' : '실제 결제일을 골라 주세요'); return $('rDate').focus(); }
       const ds = [...document.querySelectorAll('[data-rdisc].on')].map(x => S.discounts[+x.dataset.rdisc]);
       if (early) {
         const p = planOf(planK); if (!p) return;
@@ -1130,26 +1226,26 @@ document.addEventListener('click', async e => {
         const open = L.openPrepays(S, m);
         const why = [];
         if (open.length) why.push(`${m.name}님은 이미 ${md(open[0].date)} 다음 등록분 결제(선결제)가 있어요.`);
-        else if (L.samePayToday(S, m, today, true)) why.push(`${m.name}님은 오늘 이미 선결제 기록이 있어요.`);
+        else if (L.samePayToday(S, m, day, true)) why.push(`${m.name}님은 ${day === today ? '오늘' : dayK(day)} 이미 선결제 기록이 있어요.`);
         if (why.length && await ask([...why, '결제를 한 번 더 기록할까요?'], { okLabel: '한 번 더 기록' }) !== 'ok') return;
-        const prevDue = m.due;
-        const pay = L.recordPrepay(S, m, { plan: p.k, how, amt, disc: ds.map(x => x.n).join('+'), c: p.c, today });
+        const prevDue = m.due, prevOn = m.dueOn;
+        const pay = L.recordPrepay(S, m, { plan: p.k, how, amt, disc: ds.map(x => x.n).join('+'), c: p.c, today, paid: day });
         if (!pay) return;
         m.due = false; save(); render(); openMember(m.id);
         return toast(`${m.name} 다음 등록분 결제 기록 · ${won(amt)} · 남은 ${lr}회 다 쓰면 다음 레슨부터 새 등록분${shareOf(amt) ? ` · 💰 내 수입 +${won(shareOf(amt))}` : ''}`,
-          () => { if (!L.undoPrepay(S, pay)) { toast('이미 새 등록분에 쓴 결제라 여기서 되돌릴 수 없어요'); return false; } m.due = prevDue; save(); render(); if ($('sheet').classList.contains('open')) openMember(m.id); },
+          () => { if (!L.undoPrepay(S, pay)) { toast('이미 새 등록분에 쓴 결제라 여기서 되돌릴 수 없어요'); return false; } m.due = prevDue; if (prevOn) m.dueOn = prevOn; save(); render(); if ($('sheet').classList.contains('open')) openMember(m.id); },
           null, `${m.name} 다음 등록분 결제 기록 취소 · 결제 기록 지움`);
       }
       // 안 쓴 선결제가 있으면 기본은 그 선결제로 시작, "새로 결제 받기"를 고르면 새 결제
       const prepay = src === 'new' ? undefined : L.openPrepays(S, m)[0];
-      if (!prepay && L.samePayToday(S, m, today, false) && await ask([`${m.name}님은 오늘 이미 재등록 결제 기록이 있어요.`, '결제를 한 번 더 기록할까요?'], { okLabel: '한 번 더 기록' }) !== 'ok') return;
+      if (!prepay && !un && L.samePayToday(S, m, day, false) && await ask([`${m.name}님은 ${day === today ? '오늘' : dayK(day)} 이미 재등록 결제 기록이 있어요.`, '결제를 한 번 더 기록할까요?'], { okLabel: '한 번 더 기록' }) !== 'ok') return;
       let p = prepay ? (planOf(prepay.plan) || planOf(planK)) : planOf(planK); if (!p) return; if (prepay) p = { ...p, c: L.prepayC(prepay, p) };
       const amt = prepay ? +prepay.amt || 0 : Math.round(ds.reduce((v, x) => v - p.f * (+x.v || 0) / 100, +p.f || 0));
-      const tok = L.startRenew(S, m, { p, how, amt, disc: prepay ? undefined : ds.map(x => x.n).join('+'), today, prepay });
+      const tok = L.startRenew(S, m, { p, how, amt, disc: prepay ? undefined : ds.map(x => x.n).join('+'), today, prepay, paid: un ? undefined : day, un, dueOn: un && day ? day : undefined });
       if (!tok) return;
       save(); render(); openMember(m.id);
-      const earn = !prepay && shareOf(amt) ? ` · 💰 내 수입 +${won(shareOf(amt))}` : '';
-      return toast(`${m.name} ${p.n} 시작${prepay ? ' (선결제)' : ' · ' + won(amt)}${tok.carry ? ` · 초과 ${tok.carry}회 정산 · 남은 ${leftRaw(m)}/${m.total}` : ''}${earn}`,
+      const earn = !prepay && !un && shareOf(amt) ? ` · 💰 내 수입 +${won(shareOf(amt))}` : '';
+      return toast(`${m.name} ${p.n} 시작${prepay ? ' (선결제)' : ' · ' + won(amt) + (un ? ' 결제 예정' : '')}${tok.carry ? ` · 초과 ${tok.carry}회 정산 · 남은 ${leftRaw(m)}/${m.total}` : ''}${earn}`,
         () => { L.undoRenew(S, tok); save(); render(); if ($('sheet').classList.contains('open')) openMember(m.id); }, null, `${m.name} 재등록 취소${tok.carry ? ` · 초과 ${tok.carry}회 정산도 취소` : ''}${tok.newPay ? ' · 결제 기록 지움' : ' · 선결제는 남김'}`);
     }
     case 'payNext': {
@@ -1161,12 +1257,12 @@ document.addEventListener('click', async e => {
       if (!L.payNextAllowed(S, m)) { openMember(m.id); if (!undo) toast('남은 횟수가 있어요. "결제 기록 (다음 등록분)"에서 상품·할인·결제 방법을 골라 기록해 주세요'); return; }
       const how = $('pHow')?.value || '미지정';
       if (L.samePayToday(S, m, todayNow(), true) && await ask([`${m.name}님은 오늘 이미 선결제 기록이 있어요.`, '선결제를 한 번 더 기록할까요?'], { okLabel: '한 번 더 기록' }) !== 'ok') return;
-      const p = planOf(m.plan), prevDue = m.due;
+      const p = planOf(m.plan), prevDue = m.due, prevOn = m.dueOn;
       const pay = L.recordPrepay(S, m, { plan: m.plan, how, amt: p?.f || 0, c: p?.c, today: todayNow() });
       if (!pay) return;
       m.due = false; save(); render(); openMember(m.id);
       return toast(`다음 등록분 결제를 기록했어요${shareOf(p?.f) ? ` · 💰 내 수입 +${won(shareOf(p?.f))}` : ''}`,
-        () => { if (!L.undoPrepay(S, pay)) { toast('이미 새 등록분에 쓴 선결제라 되돌릴 수 없어요'); return false; } m.due = prevDue; save(); render(); if ($('sheet').classList.contains('open')) openMember(m.id); },
+        () => { if (!L.undoPrepay(S, pay)) { toast('이미 새 등록분에 쓴 선결제라 되돌릴 수 없어요'); return false; } m.due = prevDue; if (prevOn) m.dueOn = prevOn; save(); render(); if ($('sheet').classList.contains('open')) openMember(m.id); },
         null, `${m.name} 선결제 기록 취소 · 결제 기록 지움`);
     }
     case 'clipClear': if (!clipBusy) { clipReset(); clipFill(); } return;
@@ -1201,7 +1297,17 @@ document.addEventListener('click', async e => {
     case 'cmtSend': return cmtSend(d.id, d.k);
     case 'cmtDel': return cmtDel(d.id);
     case 'notePin': return notePin(d.id, +d.i, d.k);
-    case 'toggleDue': { const m = mem(d.id); m.due = !m.due; save(); render(); return openMember(m.id); }
+    case 'pyOpen': case 'pyGot': { const p = S.payments.find(x => x.id === d.id); return p ? openPay(p, { got: d.act === 'pyGot' }) : toast('그사이 지워진 결제예요'); }
+    case 'oldEnd': oldEnd = !oldEnd; return render();
+    case 'pyAdd': return openPay(null, { mid: d.id });
+    case 'pyBack': { const p = S.payments.find(x => x.id === d.id), g = p && pyGp(p); if (g) return openGP(...g); memTab = 'pay'; return openMember(d.id); }
+    case 'pySave': return pySave(d.id);
+    case 'pyDel': return pyDel(d.id);
+    case 'dueSet': case 'dueOff': {
+      const m = mem(d.id); if (!m) return; const was = [m.due, m.dueOn || ''], on = d.act === 'dueSet';
+      if (!L.setDue(S, m, on, on ? $('dDate').value : '')) return toast('바뀐 것이 없어요'); save(); render(); openMember(m.id);
+      return toast(on ? `결제 예정으로 표시했어요${m.dueOn ? ' · ' + dayK(m.dueOn) : ''}` : '결제 예정 표시를 지웠어요', () => { if (!L.setDue(S, m, ...was, { via: 'undo' })) return false; save(); render(); pyAgain({ mid: m.id }); });
+    }
     case 'jrSave': return Date.now() - jrAt < 500 ? undefined : jrSave(d.id);
     case 'jrMore': { const t = jrTxt(), m = lid && mem(lid.mid); if (!m || Date.now() - jrAt < 500) return; openMember(m.id, 'note'); const x = $('nTxt'); x.value = t; x.dataset.d = lid.date; if (lid.date !== TODAY) document.querySelector('label[for=nTxt]').textContent = `${dayK(lid.date)} 노트`; return x.focus(); }
     case 'jrSet': S.jrOff = !S.jrOff; if (!S.jrOff) delete S.jrOff; save(); render(); return toast(S.jrOff ? '레슨일지 창을 껐어요' : '레슨일지 창을 켰어요');
@@ -1240,12 +1346,6 @@ document.addEventListener('click', async e => {
     case 'gAdd': return openGPay(grp(d.g), null);
     case 'gProd': { const p = S.products.find(x => x.type === 'group'); if (!p) S.products.push({ k: uid('p'), n: '그룹 4회', type: 'group', c: 4, f: 0, min: 50, on: true }); if (!p) save(); closeSheet(); tab = 'more'; moreView = 'prod'; render(); window.scrollTo(0, 0); return toast('그룹 상품의 가격과 횟수를 적어 주세요'); }
     case 'gPaySave': return gPaySave(grp(d.g), d.i === '' ? null : grp(d.g).people[+d.i]);
-    case 'gPayDel': {
-      const g = grp(d.g), p = g.people[+d.i], pay = S.payments.find(x => x.id === d.id); if (!pay) return openGP(g, +d.i);
-      if (!d.sure) { b.dataset.sure = 1; b.textContent = '지우기?'; return; }
-      if (!L.gPayDel(S, g, p, pay)) return; save(); render(); openGP(g, +d.i);
-      return toast(`${p.name} 결제 ${won(pay.amt)} 기록을 지웠어요 · ${pLeft(g, p) < 0 ? `${-pLeft(g, p)}회 초과` : `남은 ${pLeft(g, p)}회`}`, () => { if (!S.groups.includes(g)) return false; L.gPay(S, g, p, { ...pay, today: pay.date, back: true }); save(); render(); if ($('sheet').classList.contains('open')) openGP(g, +d.i); }, null, `${p.name} 결제를 다시 넣었어요`);
-    }
     case 'gLeft': { const g = grp(d.g), p = g.people[+d.i]; const v = $('gLeftV').value.trim(); if (!/^-?\d{1,3}$/.test(v)) return toast('남은 횟수를 숫자로 적어 주세요'); if (!L.gSetLeft(S, g, p, v)) return toast('남은 횟수가 그대로예요'); save(); render(); openGP(g, +d.i); return toast(`${p.name} 남은 횟수를 ${v}회로 고쳤어요`); }
     case 'gSave': return gSave(d.g ? grp(d.g) : null);
     case 'gSlot': {
@@ -1364,7 +1464,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v35';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v36';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1447,6 +1547,11 @@ async function loadBaks() {
 }
 const stable = x => JSON.stringify(x);
 // R9: 이 기기 데이터를 바꾸기 직전마다 지금 데이터를 보관본으로 (최근 5개, IndexedDB를 못 쓰면 1개). 같은 내용이면 남기지 않는다
+// 결제 칸이 늘어난 첫 버전(v36)을 처음 열 때, 바꾸기 전 상태를 계정마다 한 번 보관한다
+function bak36() {
+  const k = 'coachBk36:' + (curUid || 'guest'); try { if (localStorage.getItem(k)) return; } catch (e) { return; }
+  if (SYNC.isEmptyData(S)) return; backup(S, '1차 업데이트(v36) 전'); try { localStorage.setItem(k, '1'); } catch (e) { }
+}
 function backup(d, why, next) {
   if (!d || SYNC.isEmptyData(d) && !(d.products || []).length) return;
   if (next && SYNC.sameContent(d, next)) return;
@@ -1506,7 +1611,7 @@ function switchAccount(uid) {
   swapS(load()); editSeq++;
   const n = loadSync(); SY.dirty = n.dirty; SY.acc = n.acc;
   lastNotes = []; bakList = [];
-  loadBaks().then(() => { if (tab === 'more') render(); });
+  loadBaks().then(() => { bak36(); if (tab === 'more') render(); });
   legacyFixed = []; loadLegacyFixed();
   $('migErr').hidden = dKey() !== ACC.LEGACY;
   render();
@@ -1771,7 +1876,7 @@ function doMerge(base, server, sv) {
   if (big.length) toast(`${big[0]}${lastNotes.length > 1 ? ' · 자세히: 더보기 › 계정 관리' : ''}`);
   else if (parts || lastNotes.length) toast(`다른 기기 내용과 합쳤어요${parts ? ` · ${parts} 더함` : ''}${rp.length ? ` · ${rp.join(', ')}` : ''}${lastNotes.length ? ' · 자세히: 더보기 › 계정 관리' : ''}`);
 }
-const BIG = n => ['mk2', 'day2', 'dayCut', 'gm2'].includes(n.code) || (n.code === 'keptDeleted' && n.gm);
+const BIG = n => ['mk2', 'day2', 'dayCut', 'gm2', 'gpay2', 'gpayE', 'gpayK'].includes(n.code) || (n.code === 'keptDeleted' && n.gm);
 function applyMerged(data, r, server, sv, why, picked = []) {
   const was = S;
   data.hist.push(...SYNC.syncHist(S, data, { now: Date.now(), skip: picked }));
@@ -1788,6 +1893,8 @@ function noteLines(notes, d) {
   const out = [];
   for (const n of notes) {
     if (n.code === 'keptDeleted') out.push(`${n.side === 'mine' ? '다른 기기' : '이 기기'}에서 지운 ${nm(n)} ${md(n.date)} 레슨을 ${n.side === 'mine' ? '이 기기' : '다른 기기'}에서 ${BADGE[n.status]?.[0] || n.status} 처리해서 남겼어요`);
+    else if (n.code === 'gpayE') out.push(`${nm(n)} ${n.name || ''}: 두 기기에서 같은 결제를 다르게 고쳐서 나중에 고친 쪽으로 남겼어요. 반 화면에서 금액과 날짜를 확인해 주세요`);
+    else if (n.code === 'gpayK') out.push(`${nm(n)} ${n.name || ''}: 한 기기에서 지운 결제를 다른 기기에서 고쳐서 남겨 뒀어요. 필요 없으면 반 화면에서 지워 주세요`);
     else if (n.code === 'gpay2') out.push(`${nm(n)} ${n.name || ''}: 두 기기에서 결제를 따로 적어서 둘 다 남겼어요. 한 번만 받으셨으면 반 화면에서 하나를 지워 주세요`);
     else if (n.code === 'day2') out.push(`${nm(n)} ${md(n.date)}: 두 기기에서 ${n.times.join(', ')} 레슨을 각각 처리해서 둘 다 남겼어요. 한 번만 하셨으면 하나를 되돌려 주세요`);
     else if (n.code === 'gm2') out.push(`${nm(n)} ${n.names.join(', ')}: 두 기기에서 보강을 따로 잡아서 ${n.at.map(([x, t]) => `${md(x)} ${t}`).join(', ')}에 모두 있어요. 하나만 하실 거면 다른 하나를 지워 주세요`);
@@ -2047,6 +2154,7 @@ render();
 if (!window.APP_CONFIG?.SUPABASE_URL || !hasSession) startGen(); else setTimeout(startGen, 5000);
 $('migErr').hidden = dKey() !== ACC.LEGACY;
 loadBaks().then(async () => {
+  bak36();
   if (MIG.status === 'kept' && MIG.data && MIG.to === ACC.dataKey(curUid)) backup(MIG.data, '옛 버전 데이터 (옮기지 않고 보관)');
   await secureLegacy();
   await loadLegacyFixed();
@@ -2272,40 +2380,21 @@ document.addEventListener('click', e => {
   }
 });
 
-// ================= 1단계 확장: 일정표 · 예상 내 수입 · 출석 그래프 · 가입 정보 · 명언 =================
-var weekView = isPC() ? 'wk' : 'list', gridOff = 0, qTimer = null, qIdx = 0;
+// ================= 1단계 확장: 일정표 · 예상 내 수입 · 출석 그래프 · 가입 정보 · 매너 한 줄 =================
+var weekView = isPC() ? 'wk' : 'list', gridOff = 0;
 var REGIONS = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주'];
-var QUOTES = [
-  ['천 리 길도 한 걸음부터.', '속담'], ['시작이 반이다.', '속담'], ['오늘 걷지 않으면 내일은 뛰어야 한다.', '속담'],
-  ['느려도 괜찮아요. 멈추지만 않으면 돼요.', '공자의 말에서'], ['준비된 사람에게 기회가 온다.', '루이 파스퇴르의 말에서'], ['말보다 실천이 낫다.', '벤저민 프랭클린'],
-  ['연습은 거짓말을 하지 않아요.', '매치업'], ['꾸준함이 재능을 이겨요.', '매치업'], ['다음 공이 가장 중요한 공이에요.', '매치업'],
-  ['라켓은 가볍게, 발은 부지런히.', '매치업'], ['오늘의 한 회차가 한 달 뒤 실력이 돼요.', '매치업'], ['땀은 배신하지 않아요.', '매치업'],
-  ['어제보다 나은 오늘이면 충분해요.', '매치업'], ['실수한 공은 잊고, 다음 공에 집중해요.', '매치업'], ['작은 성공이 쌓여 큰 자신감이 돼요.', '매치업'],
-  ['지금 흘린 땀이 다음 경기의 여유가 돼요.', '매치업'], ['포기하지 않는 한 끝난 게 아니에요.', '매치업'], ['좋은 습관이 좋은 스윙을 만들어요.', '매치업']
-];
 
-// ---------- 명언 ----------
-// 켜고 끄기를 고른 적이 없으면: 간격·문구를 직접 정한 분은 켜 두고, 아니면 끈다
-function quoteOn() { return S.qcfg?.on ?? !!(S.qcfg?.sec || S.qcfg?.custom?.length); }
-function quoteList() { const c = (S.qcfg?.custom || []).filter(Boolean).map(t => [t, '']); return c.length ? [...c, ...QUOTES] : QUOTES; }
-function showQuote(step) {
+// ---------- 오늘의 매너 한 줄 (문구는 manner.js, 회원 화면의 초보 매너 Q&A와 같음) ----------
+// 직접 끈 분만 꺼 둔다. 전에 정한 간격(sec)은 쓰지 않지만 지우지 않는다. 직접 적은 문구(custom)는 함께 돌아가며 나온다
+function quoteOn() { return S.qcfg?.on !== false; }
+function showQuote() {
   const el = $('quote'); if (!el) return;
-  const L = quoteList(); qIdx = (qIdx + (step ? 1 : 0)) % L.length;
-  const [t, a] = L[qIdx];
-  el.classList.remove('in'); void el.offsetWidth;
-  el.innerHTML = `<span class="q">“${esc(t)}”</span>${a ? `<span class="a">${esc(a)}</span>` : ''}`;
-  el.classList.add('in');
-}
-function startQuotes() {
-  clearInterval(qTimer);
-  const sec = Math.max(5, +(S.qcfg?.sec) || 10);
-  qIdx = Math.floor(Math.random() * quoteList().length); showQuote(false);
-  qTimer = setInterval(() => showQuote(true), sec * 1000);
+  const c = (S.qcfg?.custom || []).filter(Boolean), t = pickOf([...MANNERS.map(m => m.t), ...c], TODAY); if (el.dataset.t === t) return;
+  el.dataset.t = t; el.innerHTML = `<span class="a">${c.includes(t) ? '오늘의 한 줄' : '오늘의 테니스 매너'}</span><span class="q">${esc(t)}</span>`;
 }
 function quoteSettingsHtml() {
   const c = S.qcfg || {};
-  return `<div class="card"><label class="ck" style="margin-top:0"><input type="checkbox" id="qOn" ${quoteOn() ? 'checked' : ''}> 오늘 화면에 명언 보이기</label>${quoteOn() ? '' : '</div>'}` + (!quoteOn() ? '' : `<label for="qSec">바뀌는 간격</label><select id="qSec">${[5, 10, 20, 30, 60].map(s => `<option value="${s}" ${(+c.sec || 10) === s ? 'selected' : ''}>${s < 60 ? s + '초' : '1분'}마다</option>`).join('')}</select>
-  <label for="qCustom">우리 테니스장 문구 (한 줄에 하나)</label><textarea id="qCustom" placeholder="예) 오늘도 즐겁게 한 게임!">${esc((c.custom || []).join('\n'))}</textarea><p class="meta">적은 문구가 기본 명언과 함께 돌아가며 나와요.</p></div>`);
+  return `<div class="card"><label class="ck" style="margin-top:0"><input type="checkbox" id="qOn" ${quoteOn() ? 'checked' : ''}> 오늘 화면에 매너 한 줄 보이기</label>${quoteOn() ? `<label for="qCustom">우리 테니스장 문구 <small>한 줄에 하나</small></label><textarea id="qCustom" placeholder="예) 오늘도 즐겁게 한 게임!">${esc((c.custom || []).join('\n'))}</textarea><p class="meta">하루에 하나씩 바뀌어요. 적은 문구도 매너 ${MANNERS.length}가지와 함께 차례로 나와요.</p>` : ''}</div>`;
 }
 
 // ---------- 예상 내 수입 ----------
@@ -2318,7 +2407,7 @@ function lessonShare(l) { const P = S.pay || {}; return P.mode === 'hour' ? Math
 function earnItems(ym) {
   const P = S.pay || {};
   if (P.mode === 'hour') return S.lessons.filter(l => l.date.startsWith(ym) && l.date <= TODAY && HELD.includes(l.status)).map(l => ({ d: l.date, t: `${labelOf(l)} 레슨 ${l.time}`, v: lessonShare(l) }));
-  const out = S.payments.filter(p => p.date.startsWith(ym) && !(p.gid && P.gmode === 'fix')).map(p => ({ d: p.date, t: `${mem(p.mid)?.name || p.name || ''} 결제${p.gid ? ' (그룹)' : ''}`, v: payShare(p) }));
+  const out = S.payments.filter(p => !p.un && p.date.startsWith(ym) && !(p.gid && P.gmode === 'fix')).map(p => ({ d: p.date, t: `${mem(p.mid)?.name || p.name || ''} 결제${p.gid ? ' (그룹)' : ''}`, v: payShare(p) }));
   if (P.gmode === 'fix') for (const l of S.lessons) if (l.gid && l.date.startsWith(ym) && l.date <= TODAY && l.status === 'ok') out.push({ d: l.date, t: `${labelOf(l)} 수업 ${l.time}`, v: lessonShare(l) });
   return out;
 }
@@ -2987,9 +3076,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'rnMv') { if (t.checked) S.rnMv = true; else delete S.rnMv; save(); render(); toast(t.checked ? '회원 화면에서 재등록 의사를 물어봐요' : '회원 화면에서 묻지 않아요'); }
-  if (t.id === 'qOn') { S.qcfg = { ...(S.qcfg || {}), on: t.checked }; save(); render(); startQuotes(); toast(t.checked ? '오늘 화면에 명언을 보여요' : '명언을 껐어요'); }
-  if (t.id === 'qSec') { S.qcfg = { ...(S.qcfg || {}), sec: +t.value }; save(); startQuotes(); toast('명언 간격을 바꿨어요'); }
-  if (t.id === 'qCustom') { S.qcfg = { ...(S.qcfg || {}), custom: t.value.split('\n').map(s => s.trim()).filter(Boolean) }; save(); startQuotes(); toast('문구를 저장했어요'); }
+  if (t.id === 'qOn') { S.qcfg = { ...(S.qcfg || {}), on: t.checked }; save(); render(); toast(t.checked ? '오늘 화면에 매너 한 줄을 보여요' : '매너 한 줄을 껐어요'); }
+  if (t.id === 'qCustom') { S.qcfg = { ...(S.qcfg || {}), custom: t.value.split('\n').map(s => s.trim()).filter(Boolean) }; save(); showQuote(); toast('문구를 저장했어요'); }
 });
-startQuotes();
 render();

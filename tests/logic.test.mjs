@@ -493,3 +493,19 @@ test('v34: 옛 "보강함" 기록은 그대로 세고, 보강 휴강은 정규 �
   S.lessons[1].date = '2026-12-05'; L.applyStatus(S, S.lessons[1], 'off', '우천', { now: NOW }); assert.equal(L.gPend(S, g, b), 1); assert.equal(L.gWait(S, g, b), 1); assert.equal(L.gLeft(S, g, b), 4);
   L.gOut(S, g, b, '2026-12-05'); assert.deepEqual(b.outs, [['2026-12-06']]);
 });
+// ---------- v36 1차 업데이트: 결제 고치기 ----------
+test('v36: 옛 결제의 날짜를 고쳐도 선결제·이번 등록분 판단과 남은 횟수가 그대로', () => {
+  const mk = () => ({ members: [{ id: 'a', name: 'a', total: 8, base: 0, since: '2026-12-10', rest: '' }], lessons: [{ id: 'l1', mid: 'a', date: '2026-12-10', time: '10:00', status: 'ok' }], groups: [], hist: [], payments: [{ id: 'old', mid: 'a', date: '2026-12-01', how: '선결제', amt: 1, next: true }, { id: 'st', mid: 'a', date: '2026-12-10', how: '카드', amt: 2 }, { id: 'nx', mid: 'a', date: '2026-12-15', how: '카드', amt: 3, next: true }] });
+  const S = mk(), m = S.members[0], P = id => S.payments.find(p => p.id === id);
+  L.payEdit(S, P('old'), { date: '2026-12-20' }); L.payEdit(S, P('st'), { date: '2026-12-08' }); L.payEdit(S, P('nx'), { date: '2026-12-02' });
+  assert.deepEqual(L.openPrepays(S, m).map(p => p.id), ['nx']); assert.equal(L.startPay(S, m).id, 'st'); assert.equal(L.payMark(S, m, S.lessons[0]), '12/08 카'.replace('/0', '/')); assert.equal(L.leftRaw(S, m), 7);
+  const r = L.payAdd(S, m, { date: '2026-12-10', how: '입금', amt: 5, now: 1 }); assert.equal(L.startPay(S, m).id, 'st'); assert.equal(L.openPrepays(S, m).length, 1); assert.equal(L.payDel(S, r), true); assert.equal(L.payBack(S, r), true); assert.equal(L.payBack(S, r), false); assert.equal(L.leftRaw(S, m), 7);
+});
+test('v36: 결제 예정으로 새 등록분을 시작하고 나중에 받음, 예정일은 결제에 남음, 되돌리면 그대로', () => {
+  const S = { members: [{ id: 'a', name: 'a', total: 4, base: 4, since: '2026-12-01', rest: '', due: true, dueOn: '2026-12-20' }], lessons: [], groups: [], hist: [], payments: [] }, m = S.members[0], was = JSON.stringify(m);
+  let t = L.startRenew(S, m, { p: { k: 'p', c: 4 }, how: '미지정', amt: 10, today: '2026-12-22', un: true, dueOn: '2027-01-05', now: 1e6 }); const p = S.payments[0];
+  assert.deepEqual([p.un, p.dueOn, m.due, m.dueOn, L.isDue(S, m), L.dueDay(S, m), L.leftRaw(S, m)], [true, '2027-01-05', false, undefined, true, '2027-01-05', 4]);
+  assert.ok(L.payEdit(S, p, { un: undefined, date: '2027-01-06', how: '카드' })); assert.equal(L.isDue(S, m), false); assert.deepEqual([p.date, p.dueOn, p.start], ['2027-01-06', '2027-01-05', '2026-12-22']); assert.match(L.histLine(S.hist.at(-1)).change, /결제일 .*1\/5 → 1\/6|1\/6/);
+  L.undoRenew(S, t); assert.equal(JSON.stringify(m), was); assert.equal(S.payments.length, 0);
+  t = L.startRenew(S, m, { p: { k: 'p', c: 4 }, how: '카드', amt: 10, today: '2026-12-22', paid: '2026-12-21', now: 2e6 }); assert.deepEqual([t.pay.date, t.pay.dueOn, m.since, m.dueOn], ['2026-12-21', '2026-12-20', '2026-12-22', undefined]);
+});

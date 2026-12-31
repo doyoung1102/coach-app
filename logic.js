@@ -121,7 +121,7 @@ export function logBack(S, m, undo, now = Date.now()) { rec(S, { t: now, ev: 'ba
 export function startPay(S, m) {
   const a = S.payments.filter(p => p.mid === m.id && p.start && p.start === m.since);
   if (a.length) return a[a.length - 1];
-  const b = S.payments.filter(p => p.mid === m.id && p.date === m.since && !p.next);
+  const b = S.payments.filter(p => p.mid === m.id && p.date === m.since && !p.next && !('start' in p));
   return b.length ? b[b.length - 1] : null;
 }
 const HOW1 = { '카드': '카', '입금': '입' };
@@ -130,7 +130,7 @@ export function payMark(S, m, l) {
   if (!m || !HELD.includes(l.status) || !inCur(m, l)) return '';
   if (numOf(S, m, l) !== (+m.base || 0) + (+m.carry || 0) + 1) return '';
   const p = startPay(S, m); if (!p) return '';
-  const h = HOW1[p.how];
+  const h = HOW1[p.how]; if (p.un) return '결제 예정';
   return `${md(p.date)}${h ? ' ' + h : ''}`;   // 실제로 돈을 받은 날 (3차 결정 1, 선결제면 시작일과 다를 수 있음)
 }
 
@@ -301,12 +301,14 @@ export const samePayToday = (S, m, today, prepay) => S.payments.some(p => p.mid 
 
 // c: 결제할 때 그 상품의 횟수. 나중에 상품의 횟수를 바꿔도 이미 받은 결제는 그대로 시작하게 (prepayC)
 export const prepayC = (pay, p) => +pay?.c || +p?.c || 0;
-export function recordPrepay(S, m, { plan, how, amt, disc, c, today, now = Date.now() }) {
+export function recordPrepay(S, m, { plan, how, amt, disc, c, today, paid, now = Date.now() }) {
   if (payBlocked(m, now)) return null;
   lastPay.set(m, now);
-  const pay = { id: uid('p'), mid: m.id, date: today, how, plan, amt, disc: disc || undefined, next: true, start: null };
+  const pay = { id: uid('p'), mid: m.id, date: paid || today, how, plan, amt, disc: disc || undefined, next: true, start: null };
   if (!pay.disc) delete pay.disc;
   if (+c > 0) pay.c = +c;
+  if (m.dueOn) pay.dueOn = m.dueOn;
+  delete m.dueOn; m.due = false;
   S.payments.push(pay);
   rec(S, { t: now, ev: 'prepay', mid: m.id, pay: pay.id, how, l0: leftRaw(S, m), l1: leftRaw(S, m) });
   return pay;
@@ -325,7 +327,8 @@ export function undoPrepay(S, pay, opts = {}) {
   return true;
 }
 
-export function startRenew(S, m, { p, how, amt, disc, today, now = Date.now(), prepay, auto }) {
+// paid: 실제로 받은 날(없으면 today), un: 아직 안 받음, dueOn: 결제 예정일
+export function startRenew(S, m, { p, how, amt, disc, today, paid, un, dueOn, now = Date.now(), prepay, auto }) {
   if (!auto) {                                     // 자동 시작(레슨 처리에서 이어짐)은 버튼 누름이 아니므로 중복 방지 대상이 아니다
     if (payBlocked(m, now)) return null;
     lastPay.set(m, now);
@@ -345,13 +348,63 @@ export function startRenew(S, m, { p, how, amt, disc, today, now = Date.now(), p
   Object.assign(m, { plan: p.k, total: p.c, base: 0, since: today, due: false });
   if (carry) m.carry = carry; else delete m.carry;
   delete m.rn;                                    // 새 등록분: 재등록 의사는 다시 묻는다 (되돌리면 prevM에서 돌아옴)
+  const on = un ? dueOn : m.dueOn; delete m.dueOn;
   let pay;
   if (prepay) { pay = prepay; pay.start = today; }
-  else { pay = { id: uid('p'), mid: m.id, date: payDay, how, plan: p.k, amt, disc, start: today }; S.payments.push(pay); }
+  else { pay = { id: uid('p'), mid: m.id, date: un ? dueOn || payDay : paid || payDay, how, plan: p.k, amt, disc, start: today }; if (un) pay.un = true; if (on) pay.dueOn = on; S.payments.push(pay); }
   const l1 = leftRaw(S, m);
   rec(S, { t: now, ev: 'renew', mid: m.id, lid: auto?.id, auto: auto ? true : undefined, pay: pay.id, how: pay.how, prepay: prepay ? true : undefined, total: p.c, since: today, pre: preL.map(l => l.id), via: auto ? 'auto' : 'renew', l0, l1 });
   if (carry) rec(S, { t: now, ev: 'settle', mid: m.id, n: carry, via: 'renew' });
   return { mid: m.id, prevM, frozen, preL, pay, newPay: !prepay, carry, hadStart, prevStart, lid: auto?.id };
+}
+// ---------- 결제 기록 고치기 (docs/spec/update1.md). 개인 회원의 남은 횟수는 건드리지 않는다 ----------
+const PAY_F = ['date', 'dueOn', 'how', 'amt', 'un'];
+export const unpaid = (S, m) => S.payments.filter(p => p.mid === m.id && p.un).sort((a, b) => a.date.localeCompare(b.date));
+export const isDue = (S, m) => !!m.due || S.payments.some(p => p.mid === m.id && p.un);
+export const dueDay = (S, m) => [m.due ? m.dueOn : '', ...unpaid(S, m).map(p => p.dueOn)].filter(Boolean).sort()[0] || '';
+const payWho = p => p.gid ? { gid: p.gid, pid: p.pid } : { mid: p.mid };
+// start 칸이 없는 옛 결제는 날짜로 쓰임새를 판단한다 → 날짜를 고쳐도 판단이 바뀌지 않게 지금 판단을 적어 둔다
+function pinPay(S, p) {
+  const m = p.mid && memOf(S, p.mid); if (!m || 'start' in p) return;
+  if (p.next) { if (prepayOpen(p, m)) p.start = null; else { p.start = p.date; p.old = true; } }   // old: 언제 시작했는지는 모름
+  else p.start = startPay(S, m) === p ? m.since : null;
+}
+const payF = p => Object.fromEntries(PAY_F.map(k => [k, p[k]]));
+// 바뀐 게 없으면 null, 아니면 고치기 전 칸들
+export function payEdit(S, pay, v, opts = {}) {
+  if (!S.payments.includes(pay)) return null;
+  const a = payF(pay), z = { ...a, ...v }; if (!z.un) z.un = undefined; if (!z.dueOn) z.dueOn = undefined;
+  const ch = PAY_F.filter(k => a[k] !== z[k]); if (!ch.length) return null;
+  pinPay(S, pay);
+  for (const k of ch) if (z[k] === undefined) delete pay[k]; else pay[k] = z[k];
+  const pick = x => Object.fromEntries(ch.map(k => [k, x[k] ?? null]));
+  rec(S, { t: opts.now ?? Date.now(), ev: 'payEdit', ...payWho(pay), pay: pay.id, a: pick(a), z: pick(z), via: opts.via });
+  return a;
+}
+// 빠진 결제를 기록만 더한다 (새 등록분을 시작하지 않고 횟수도 그대로)
+export function payAdd(S, m, { date, dueOn, how, amt, plan, un, now = Date.now() }) {
+  if (payBlocked(m, now)) return null; lastPay.set(m, now);
+  const pay = { id: uid('p'), mid: m.id, date, how, plan, amt, start: null, add: true }; if (dueOn) pay.dueOn = dueOn; if (un) pay.un = true;
+  S.payments.push(pay); rec(S, { t: now, ev: 'payAdd', mid: m.id, pay: pay.id, how, amt, on: date });
+  return pay;
+}
+export function payDel(S, pay, opts = {}) {
+  if (pay.gid || !S.payments.includes(pay)) return false;
+  S.payments = S.payments.filter(x => x !== pay);
+  rec(S, { t: opts.now ?? Date.now(), ev: 'payDel', mid: pay.mid, pay: pay.id, how: pay.how, amt: pay.amt, on: pay.date, via: opts.via });
+  return true;
+}
+export function payBack(S, pay, now = Date.now()) {
+  if (S.payments.some(x => x.id === pay.id)) return false;
+  S.payments.push(pay); rec(S, { t: now, ev: 'payBack', mid: pay.mid, pay: pay.id, how: pay.how, amt: pay.amt, on: pay.date, via: 'undo' });
+  return true;
+}
+// 결제 예정 표시와 예정일
+export function setDue(S, m, to, on = '', opts = {}) {
+  if (!!m.due === !!to && (m.dueOn || '') === (to ? on : '')) return false;
+  m.due = !!to; if (to && on) m.dueOn = on; else delete m.dueOn;
+  rec(S, { t: opts.now ?? Date.now(), ev: 'due', mid: m.id, to: !!to, on: (to && on) || undefined, via: opts.via });
+  return true;
 }
 export function undoRenew(S, tok, opts = {}) {
   const now = opts.now ?? Date.now();
@@ -451,7 +504,7 @@ export function deleteMember(S, m, opts = {}) {
 export const histOf = (S, lid) => (S.hist || []).filter(e => e.lid === lid).sort((a, b) => b.t - a.t);
 // 회원 화면: 레슨 상태 변경(레슨 시트에서 봄)을 뺀 회원 단위 기록 + 삭제·옮기기
 export const memberHist = (S, mid) => (S.hist || []).filter(e => e.mid === mid && (e.ev || 'st') !== 'st').sort((a, b) => b.t - a.t);
-const stTxt = (st, why) => (ST_LABEL[st] || st) + (why ? `(${why})` : '');
+const stTxt = (st, why) => (ST_LABEL[st] || st) + (why && !(st === 'miss' && why === '회원') ? `(${why})` : '');
 const at = (d, t) => `${md(d)} ${t || ''}`.trim();
 // ---------- 그룹반 반원 ----------
 // 남은 횟수 = 처음 횟수(total) + 결제로 산 횟수(pay.c)의 합 − 쓴 횟수. 재등록은 결제 1건을 더하는 것뿐이라 남은 횟수와 기다리는 보강이 그대로 이어진다
@@ -493,10 +546,10 @@ export function gmGo(S, l, here, opts = {}) {
 }
 export const gLeft = (S, g, p) => gTotal(S, g, p) - gUsed(S, g, p);   // 음수면 넘겨 쓴 것
 // 반원 결제(첫 등록·재등록). c: 산 횟수. 2초 안에 다시 누르면 null
-export function gPay(S, g, p, { plan, how, amt, c, today, now = Date.now(), back }) {
+export function gPay(S, g, p, { plan, how, amt, c, today, now = Date.now(), back, un, dueOn }) {
   if (!back) { if (payBlocked(p, now)) return null; lastPay.set(p, now); }
   const l0 = gLeft(S, g, p), pay = { id: uid('p'), gid: g.id, pid: gPid(g, p), name: p.name, date: today, how, plan, amt: Math.round(+amt || 0), c: Math.round(+c || 0) };
-  if (!pay.plan) delete pay.plan;
+  if (!pay.plan) delete pay.plan; if (un) pay.un = true; if (dueOn) pay.dueOn = dueOn;
   S.payments.push(pay);
   rec(S, { t: now, ev: 'gpay', gid: g.id, pid: pay.pid, pay: pay.id, c: pay.c, how, back: back ? true : undefined, l0, l1: gLeft(S, g, p) });
   return pay;
@@ -517,6 +570,7 @@ export function gSetLeft(S, g, p, want, opts = {}) {
   return true;
 }
 
+const wonT = v => Math.round(+v || 0).toLocaleString('ko-KR') + '원';
 export function histLine(e) {
   const d = new Date(e.t), ev = e.ev || 'st';
   let change, kind = '';
@@ -533,6 +587,14 @@ export function histLine(e) {
   else if (ev === 'settleUndo') { change = `초과 ${e.n}회 정산 되돌림`; kind = '되돌림'; }
   else if (ev === 'prepay') change = `선결제 기록${e.how ? ' · ' + e.how : ''}`;
   else if (ev === 'prepayUndo') { change = '선결제 기록 취소 (결제 기록 삭제)'; kind = '되돌림'; }
+  else if (ev === 'payEdit') {
+    const N = { date: '결제일', dueOn: '예정일', how: '방법', amt: '금액', un: '상태' }, V = (k, v) => k === 'un' ? (v ? '결제 예정' : '받음') : k === 'amt' ? wonT(v) : k === 'how' ? v || '-' : v ? md(v) : '-';
+    change = '결제 고침 · ' + Object.keys(e.z || {}).filter(k => N[k]).map(k => `${N[k]} ${V(k, e.a?.[k])} → ${V(k, e.z[k])}`).join(', '); if (e.via === 'undo') kind = '되돌림';
+  }
+  else if (ev === 'payAdd') change = `결제 추가 · ${md(e.on)} ${e.how || ''} ${wonT(e.amt)}`;
+  else if (ev === 'payDel') { change = `결제 지움 · ${md(e.on)} ${e.how || ''} ${wonT(e.amt)}`; if (e.via === 'undo') kind = '되돌림'; }
+  else if (ev === 'payBack') { change = `지운 결제 되살림 · ${md(e.on)} ${wonT(e.amt)}`; kind = '되돌림'; }
+  else if (ev === 'due') { change = e.to ? `결제 예정${e.on ? ' · ' + md(e.on) : ' (날짜 미정)'}` : '결제 예정 지움'; if (e.via === 'undo') kind = '되돌림'; }
   else if (ev === 'gpay') change = `${e.back ? '결제 다시 넣음' : '결제'} · ${e.c}회${e.how ? ' · ' + e.how : ''}`;
   else if (ev === 'gpayDel') { change = `결제 지움 · ${e.c}회`; kind = '되돌림'; }
   else if (ev === 'gmk') { change = `${e.nm ? e.nm + ' · ' : ''}${at(e.date, e.time)} 보강 ${e.to ? '참석 · 1회 차감' : '차감 되돌림'}`; if (!e.to) kind = '되돌림'; }

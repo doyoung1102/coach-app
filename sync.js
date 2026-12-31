@@ -75,6 +75,19 @@ export function mergeNotes(b, m, t) {
   return [...out, ...add].map((n, i) => [n, i]).sort(([a, i], [z, j]) => day(a) < day(z) ? -1 : day(a) > day(z) ? 1 : i - j).map(([n]) => n);
 }
 
+// 결제 한 건을 칸별로 합친다. 같은 칸을 다르게 고쳤으면 null(묻는다). start: null과 칸 없음은 같게 본다
+const REC_F = ['date', 'dueOn', 'how', 'amt', 'un'];
+function mergePay(b, m, t) {
+  const o = {};
+  for (const k of new Set([...Object.keys(t), ...Object.keys(m), ...Object.keys(b)])) {
+    const same = (x, y) => eq(x[k] ?? null, y[k] ?? null), v = same(m, t) ? (k in t ? t[k] : m[k]) : same(m, b) ? t[k] : same(t, b) ? m[k] : NaN;
+    if (v !== v) return null; if (v !== undefined) o[k] = clone(v);
+  }
+  return o;
+}
+// 돈 기록만 바꾼 것인가 (횟수·등록분과 관계없음 → 다른 기기의 레슨 처리와 부딪치지 않는다)
+const payCore = (p, o) => stable({ ...p, ...Object.fromEntries(REC_F.map(k => [k, undefined])), ...('start' in p && 'start' in o ? {} : { start: undefined, old: undefined }) });
+const payDels = hist => { const s = new Set(); for (const e of hist) if (e.ev === 'payDel') s.add(e.pay); else if (e.ev === 'payBack') s.delete(e.pay); return s; };
 // 2자 비교(기준본 없음)에서 지운 것을 기록으로 알아낸다
 // lessons: 레슨 id → 지울 때 상태 (마지막 기록이 del/drop. 뒤에 undel이 있으면 살아 있음)
 export function deletedByHist(hist) {
@@ -86,7 +99,8 @@ export function deletedByHist(hist) {
     else if (ev === 'drop') for (const it of e.items || []) { lessons.set(it.lid, it.st); lessonAt.set(it.lid, +e.t || 0); }
     else if (ev === 'undel') { lessons.delete(e.lid); lessonAt.delete(e.lid); }
     else if (ev === 'mdel') members.add(e.mid);
-    else if ((ev === 'prepayUndo' || ev === 'gpayDel') && e.pay) payments.add(e.pay);
+    else if (['prepayUndo', 'gpayDel', 'payDel'].includes(ev) && e.pay) payments.add(e.pay);
+    else if (ev === 'payBack') payments.delete(e.pay);
     else if (ev === 'renewUndo' && e.payRemoved && e.pay) payments.add(e.pay);
   }
   return { lessons, members, payments, lessonAt };
@@ -268,7 +282,10 @@ export function merge(base, mine, theirs, opts = {}) {
       for (const l of cut) { lessons.splice(lessons.indexOf(l), 1); notes.push({ code: 'mk2', mid: l.mid, date: keep.date, time: keep.time, d2: l.date, t2: l.time }); } if (w) w.mkId = keep.id; } }
 
   // ----- 결제 -----
-  const payments = [];
+  // 그룹 결제는 회원처럼 묻는 칸이 없으므로 나중에 고친 쪽을 남기고 알린다. 한쪽은 고치고 한쪽은 지웠으면 고친 결제를 남긴다 (돈 기록은 말없이 버리지 않는다)
+  const payments = [], edits = X => { const e = new Map(); for (const h of X.hist) if (h.ev === 'payEdit' && h.gid) (e.get(h.pay) || e.set(h.pay, new Map()).get(h.pay)).set(histKey(h), +h.t || 0); return e; };
+  const eM = edits(M), eT = edits(T), only = (a, b, id) => [...(a.get(id) || new Map())].filter(([k]) => !b.get(id)?.has(k)).map(([, t]) => t);   // 다른 쪽이 모르는 고침의 시각
+  const keepG = (x, id) => { payments.push(clone(x)); const d = hist.filter(h => h.ev === 'gpayDel' && h.pay === id).map(h => +h.t || 0); hist.push({ t: Math.max(0, ...d) + 1, ev: 'payBack', gid: x.gid, pid: x.pid, pay: id, how: x.how, amt: x.amt, on: x.date }); notes.push({ code: 'gpayK', gid: x.gid, name: x.name, date: x.date }); };
   for (const id of idsOf(tP, mP, bP)) {
     const b = bP.get(id), m = mP.get(id), t = tP.get(id);
     if (!m && !t) continue;
@@ -276,17 +293,24 @@ export function merge(base, mine, theirs, opts = {}) {
       if (eq(m, t)) payments.push(clone(m));
       else if (b && eq(m, b)) payments.push(clone(t));
       else if (b && eq(t, b)) payments.push(clone(m));
-      else { payments.push(clone(t)); addConf(t.mid ? 'm:' + t.mid : null, 'edit'); }
+      else if (t.gid && !(b && mergePay(b, m, t))) {
+        const a = only(eM, eT, id), z = only(eT, eM, id), am = Math.max(0, ...a), zt = Math.max(0, ...z);
+        payments.push(clone(am > zt || (am === zt && stable(m) < stable(t)) ? m : t)); if (b || (a.length && z.length)) notes.push({ code: 'gpayE', gid: t.gid, name: t.name, date: t.date });
+      }
+      else { const x = b && mergePay(b, m, t); payments.push(x || clone(t)); if (!x) addConf(t.mid ? 'm:' + t.mid : null, 'edit'); }
+      // 칸 없는 옛 선결제를 한쪽에서 고치며 "안 씀"으로 적었는데 다른 쪽은 그사이 새 등록분을 시작했으면, 그쪽 판단(이미 지난 선결제)을 따른다
+      const o = payments.at(-1); if (o.next && o.start === null && !(b && 'start' in b)) for (const [X, p] of [[M, m], [T, t]]) { const w = 'start' in p ? null : X.members.find(k => k.id === p.mid); if (w && p.date < (w.since || '0')) { o.start = p.date; o.old = true; } }
       continue;
     }
     const x = m || t;
     if (b) {
       if (eq(x, b)) continue;                         // 다른 쪽이 지움(되돌림) → 부활 안 함
+      if (x.gid) { keepG(x, id); continue; }
       addConf(x.mid ? 'm:' + x.mid : null, 'edit');   // 지움 vs 바꿈 → 그 회원 충돌
       if (t) payments.push(clone(t));
       continue;
     }
-    if (dead && dead.payments.has(id)) continue;
+    if (dead && dead.payments.has(id)) { if (x.gid && only(m ? eM : eT, m ? eT : eM, id).length) keepG(x, id); continue; }
     payments.push(clone(x));
   }
 
@@ -345,12 +369,14 @@ export function merge(base, mine, theirs, opts = {}) {
     const c = chg[k] = { money: new Set(), act: new Set(), newPay: new Set() }, O = k === 'mine' ? T : M;
     const sP = byId(S.payments), oP = byId(O.payments), sMem = byId(S.members), sL = byId(S.lessons), oL = byId(O.lessons);
     if (B) {
+      const dels = payDels(S.hist);
       // 양쪽이 똑같이 바꾼 것은 "바꿈"으로 세지 않는다 (가짜 충돌 방지)
       const oMem = byId(O.members);
       for (const [id, x] of sMem) { const b = bMem.get(id), o = oMem.get(id); if (b && !eq(money(x), money(b)) && !(o && eq(money(x), money(o)))) c.money.add(id); }
       for (const id of idsOf(sP, bP)) {
         const p = sP.get(id), b = bP.get(id); if (eq(p, b) || eq(p, oP.get(id))) continue;
         const mid = (p || b).mid; if (!mid) continue;
+        if (p && b ? payCore(p, b) === payCore(b, p) : p ? p.add : dels.has(id)) { if (!b) c.newPay.add(mid); continue; }
         c.money.add(mid); c.act.add(mid); if (p && !b) c.newPay.add(mid);
       }
       for (const id of idsOf(sL, bL)) {
@@ -376,7 +402,7 @@ export function merge(base, mine, theirs, opts = {}) {
     if (b ? (isEnd(x) ? !isEnd(b) && chg[k].money.has(id) : isEnd(b) && diff) : isEnd(x) && (diff || !lead.has(id))) { addConf('m:' + id, 'edit'); conf.get('m:' + id).end = true; }
   }
   const bundle = (S, mid) => stable({ m: (S.members.find(x => x.id === mid) || null) && money(S.members.find(x => x.id === mid)), p: S.payments.filter(x => x.mid === mid).sort((a, b) => String(a.id) < String(b.id) ? -1 : 1), l: S.lessons.filter(x => x.mid === mid).map(x => [x.id, proc(x)]).sort() });
-  for (const mid of [...new Set([...chg.mine.money, ...chg.theirs.money])].sort()) {
+  for (const mid of [...new Set([...chg.mine.money, ...chg.theirs.money, ...chg.mine.newPay])].sort()) {
     if (conf.has('m:' + mid) || (!mMem.has(mid) && !tMem.has(mid)) || lead.has(mid)) continue;
     const a = chg.mine, b = chg.theirs;
     const hit = (a.newPay.has(mid) && b.newPay.has(mid)) || (a.money.has(mid) && b.act.has(mid)) || (b.money.has(mid) && a.act.has(mid));
@@ -385,7 +411,7 @@ export function merge(base, mine, theirs, opts = {}) {
     const rp = B && replayMember({ B, M, T, mid, lessons, products: [...B.products, ...M.products, ...T.products] });
     if (!rp) { addConf('m:' + mid, 'edit'); continue; }
     const mi = members.findIndex(x => x.id === mid);
-    if (mi >= 0) { const o = members[mi]; for (const k of [...MONEY, 'due']) { if (rp.member[k] !== undefined) o[k] = clone(rp.member[k]); else delete o[k]; } }
+    if (mi >= 0) { const o = members[mi]; for (const k of [...MONEY, 'due', 'dueOn']) { if (rp.member[k] !== undefined) o[k] = clone(rp.member[k]); else delete o[k]; } }
     for (let i = payments.length - 1; i >= 0; i--) if (payments[i].mid === mid) payments.splice(i, 1);
     payments.push(...rp.payments.map(clone));
     const rl = byId(rp.lessons);
@@ -486,6 +512,11 @@ export function merge(base, mine, theirs, opts = {}) {
     if (v !== undefined) data[k] = clone(v);
   }
   { const a = [M.rnAt, T.rnAt].filter(Boolean).sort()[0]; if (a) data.rnAt = a; }   // 자리 보류를 처음 연 날은 이른 쪽
+  // 한쪽에서 결제 예정으로 표시하고, 그 뒤에 다른 쪽에서 결제를 받았으면 예정 표시를 지운다
+  if (B) { const old = new Set(B.hist.map(histKey)); for (const m of members) if (m.due) {
+    const es = hist.filter(e => e.mid === m.id && ['due', 'renew', 'prepay', 'renewUndo', 'prepayUndo'].includes(e.ev) && !old.has(histKey(e))), z = es.at(-1);
+    if (z && ((z.ev === 'renew' && !z.auto) || z.ev === 'prepay') && es.some(e => e.ev === 'due' && e.to)) { const p = payments.find(x => x.id === z.pay); if (p) { if (!p.dueOn && m.dueOn) p.dueOn = m.dueOn; m.due = false; delete m.dueOn; } }   // 그 결제를 지웠으면 받을 돈이 남은 것이라 표시도 남긴다
+  } }
   // 이미 지운 회원의 고정 시간은 남기지 않는다
   const live = new Set(members.map(m => m.id));
   Object.assign(data, { members, lessons, payments, slots: slots.filter(s => !s.mid || live.has(s.mid) || conf.has('m:' + s.mid)), groups, products, gen, hist });
@@ -517,7 +548,7 @@ function replayMember({ B, M, T, mid, lessons, products }) {
   const em = evsOf(M), et = evsOf(T);
   const kinds = es => new Set(es.map(e => e.ev || 'st'));
   const km = kinds(em), kt = kinds(et);
-  const moneyOnly = (k, es) => [...k].every(x => ['renew', 'prepay', 'settle', 'st'].includes(x)) && es.some(e => (e.ev === 'renew' && !e.auto) || e.ev === 'prepay' || e.ev === 'renew');
+  const moneyOnly = (k, es) => [...k].every(x => ['renew', 'prepay', 'settle', 'st', 'due'].includes(x)) && es.some(e => (e.ev === 'renew' && !e.auto) || e.ev === 'prepay' || e.ev === 'renew');
   const lessonOnly = k => k.size > 0 && [...k].every(x => x === 'st');
   let X, Y, ex, ey;
   if (moneyOnly(km, em) && lessonOnly(kt)) { X = M; ex = em; Y = T; ey = et; }
@@ -542,9 +573,10 @@ function replayMember({ B, M, T, mid, lessons, products }) {
       if (ev === 'settle') continue;                  // 재등록이 다시 만든다
       if (ev === 'prepay') {
         const p = side.payments.find(x => x.id === e.pay); if (!p) return null;
-        S.payments.push({ ...clone(p), start: null });
+        S.payments.push({ ...clone(p), start: null }); m.due = false; delete m.dueOn;
         continue;
       }
+      if (ev === 'due') { m.due = !!e.to; if (e.on) m.dueOn = e.on; else delete m.dueOn; continue; }
       if (ev === 'renew') {
         const sp = side.payments.find(x => x.id === e.pay); if (!sp) return null;
         let tok;

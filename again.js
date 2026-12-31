@@ -13,6 +13,8 @@ export function endOf(S, m) {
   if (okDay(m.endAt)) return m.endAt;
   return S.lessons.reduce((a, l) => l.mid === m.id && ['ok', 'noshow'].includes(l.status) && l.date > a ? l.date : a, '');
 }
+// 종료 칸에서 숨길 회원인가: 그만둔 달의 다음 달 1일부터. 그만둔 날을 모르면 숨기지 않는다 (docs/spec/update1.md)
+export const endHidden = (S, m, today) => { const e = endOf(S, m); return isEnd(m) && !!e && today.slice(0, 7) > e.slice(0, 7); };
 // 알려야 할 처리 결과: 'on'(동의) | 'off'(거부) | '2y'(동의한 지 2년마다) | ''. 동의·거부는 14일 안에 알린다
 // 동의한 날부터 2년마다 돌아오는 날. 한 달 전부터 알리고, 그 전날까지 알려야 한다. 알릴 때가 아니면 ''
 function due2y(a, today) {

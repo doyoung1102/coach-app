@@ -1313,3 +1313,50 @@ test('v34: 진행한 그룹 보강을 한쪽은 지우고 다른 쪽은 온 사�
   for (const [x, y] of [[m, t], [t, m]]) { const r = Y.merge(b, x, y); assert.deepEqual(gmLeft(r.data), [4, 3]); assert.equal(r.notes.filter(n => n.code === 'keptDeleted' && n.gm).length, 1); }
   assert.ok(!Y.merge(b, m, b).data.lessons.some(L.isGm));
 });
+// ---------- v36 1차 업데이트: 결제 고치기 ----------
+const pay = (S, id) => S.payments.find(p => p.id === id);
+const both = (fa, fb, b = baseState()) => { const A = clone(b), C = clone(b); fa(A); fb(C); const r = Y.merge(b, A, C), q = Y.merge(b, C, A); assert.deepEqual(r.conflicts.length, q.conflicts.length); return { A, C, r, q, d: r.data }; };
+test('v36: 결제 고치기·추가는 다른 기기의 레슨 처리·재등록과 부딪치지 않음', () => {
+  const done = S => L.applyStatus(S, S.lessons.find(l => l.id === 'a2'), 'ok', null, { now: now() }), edit = S => L.payEdit(S, pay(S, 'pay1'), { date: '2026-11-30', dueOn: '2026-11-28', amt: 180000 }, { now: now() });
+  let x = both(edit, done); assert.equal(x.r.conflicts.length, 0); assert.equal(pay(x.d, 'pay1').date, '2026-11-30'); assert.equal(pay(x.d, 'pay1').amt, 180000); assert.equal(L.leftRaw(x.d, x.d.members[0]), 2);
+  x = both(S => L.payAdd(S, S.members[0], { date: '2026-12-10', how: '입금', amt: 1000, plan: 'p4', now: now() }), done); assert.equal(x.r.conflicts.length, 0); assert.equal(x.d.payments.length, baseState().payments.length + 1); assert.equal(L.leftRaw(x.d, x.d.members[0]), 2);
+  x = both(edit, S => L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() })); assert.equal(x.r.conflicts.length, 0); assert.equal(pay(x.d, 'pay1').amt, 180000);
+  x = both(S => L.payDel(S, pay(S, 'pay1'), { now: now() }), done); assert.equal(x.r.conflicts.length, 0); assert.equal(pay(x.d, 'pay1'), undefined); assert.equal(L.leftRaw(x.d, x.d.members[0]), 2);
+  x = both(edit, S => L.payEdit(S, pay(S, 'pay1'), { how: '입금' }, { now: now() })); assert.equal(x.r.conflicts.length, 0); assert.deepEqual([pay(x.d, 'pay1').how, pay(x.d, 'pay1').amt], ['입금', 180000]);
+});
+test('v36: 같은 칸을 다르게 고치거나, 한쪽은 고치고 한쪽은 지우면 묻는다', () => {
+  let x = both(S => L.payEdit(S, pay(S, 'pay1'), { date: '2026-11-30' }, { now: now() }), S => L.payEdit(S, pay(S, 'pay1'), { date: '2026-11-29' }, { now: now() })); assert.equal(x.r.conflicts.length, 1);
+  x = both(S => L.payEdit(S, pay(S, 'pay1'), { amt: 1 }, { now: now() }), S => L.payDel(S, pay(S, 'pay1'), { now: now() })); assert.equal(x.r.conflicts.length, 1);
+  const add = S => L.payAdd(S, S.members[0], { date: '2026-12-10', how: '입금', amt: 1000, plan: 'p4', now: now() }); x = both(add, add); assert.equal(x.r.conflicts.length, 1);
+});
+test('v36: 기준본이 없어도 지운 결제는 되살아나지 않고, 지우기를 되돌린 결제는 남음', () => {
+  const b = baseState(), A = clone(b), p = pay(A, 'pay1'); L.payDel(A, p, { now: now() }); assert.equal(pay(Y.merge(null, A, b).data, 'pay1'), undefined);
+  L.payBack(A, p, now()); assert.ok(pay(Y.merge(null, A, b).data, 'pay1'));
+});
+test('v36: 미리 받은 결제의 날짜를 고친 사이 다른 기기에서 새 등록분이 시작돼도 둘 다 남음', () => {
+  const b = baseState(), m = b.members[0]; m.total = 1; L.recordPrepay(b, m, { plan: 'p4', how: '카드', amt: 200000, c: 4, today: '2026-12-05', now: now() }); const id = b.payments.at(-1).id;
+  const x = both(S => L.payEdit(S, pay(S, id), { date: '2026-12-04' }, { now: now() }), S => L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-08', prepay: pay(S, id), now: now() }), b);
+  assert.equal(x.r.conflicts.length, 0); assert.deepEqual([pay(x.d, id).date, pay(x.d, id).start, x.d.members[0].since], ['2026-12-04', '2026-12-08', '2026-12-08']);
+});
+test('v36: 그룹 결제를 두 기기에서 다르게 고치거나 한쪽이 지워도 말없이 사라지지 않음', () => {
+  const b = baseState(), g = b.groups[0]; L.gPay(b, g, g.people[0], { plan: 'g', how: '카드', amt: 100, c: 4, today: '2026-12-10', now: now() }); const id = b.payments.at(-1).id, P = S => pay(S, id), ed = (S, v) => L.payEdit(S, P(S), v, { now: now() }), del = S => L.gPayDel(S, S.groups[0], S.groups[0].people[0], P(S), { now: now() });
+  let x = both(S => ed(S, { amt: 111 }), S => ed(S, { amt: 222 }), b); for (const r of [x.r, x.q]) { assert.equal(pay(r.data, id).amt, 222); assert.deepEqual(r.notes.map(n => n.code), ['gpayE']); }
+  x = both(S => ed(S, { amt: 333 }), S => ed(S, { date: '2026-12-11' }), b); for (const r of [x.r, x.q]) { assert.deepEqual([P(r.data).amt, P(r.data).date], [333, '2026-12-11']); assert.equal(r.notes.length, 0); }
+  x = both(S => ed(S, { amt: 111 }), del, b); for (const r of [x.r, x.q]) { assert.equal(P(r.data)?.amt, 111); assert.deepEqual(r.notes.map(n => n.code), ['gpayK']); assert.ok(P(Y.merge(null, r.data, b).data)); assert.equal(L.gLeft(r.data, r.data.groups[0], r.data.groups[0].people[0]), L.gLeft(b, g, g.people[0])); }
+  const A = clone(b); ed(A, { amt: 111, un: undefined }); for (const r of [Y.merge(null, A, b), Y.merge(null, b, A)]) { assert.equal(P(r.data).amt, 111); assert.equal(r.notes.length, 0); }
+  const C = clone(b); del(C); for (const r of [Y.merge(null, A, C), Y.merge(null, C, A)]) assert.equal(P(r.data)?.amt, 111); assert.equal(P(Y.merge(null, C, b).data), undefined);
+});
+test('v36: 예정 표시 뒤 다른 기기에서 결제하면 예정 표시가 남지 않음, 예정+재등록은 레슨 처리와 저절로 합침', () => {
+  let x = both(S => L.setDue(S, S.members[0], true, '2026-12-25', { now: now() }), S => L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() })); for (const r of [x.r, x.q]) { assert.equal(r.conflicts.length, 0); const m = r.data.members.find(m => m.id === 'm1'); assert.equal(!!m.due, false); assert.equal(m.dueOn, undefined); }
+  x = both(S => L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() }), S => L.setDue(S, S.members[0], true, '2026-12-25', { now: now() })); assert.equal(x.d.members.find(m => m.id === 'm1').due, true);
+  x = both(S => { L.setDue(S, S.members[0], true, '2026-12-25', { now: now() }); L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() }); }, S => L.applyStatus(S, S.lessons.find(l => l.id === 'a2'), 'ok', null, { now: now() })); assert.equal(x.r.conflicts.length, 0); assert.equal(!!x.d.members.find(m => m.id === 'm1').due, false);
+});
+test('v36: 옛 선결제 날짜를 고친 사이 다른 기기에서 새 결제로 재등록하면, 옛 선결제가 다시 "안 쓴 것"이 되지 않음', () => {
+  const b = baseState(); b.payments.push({ id: 'op', mid: 'm1', date: '2026-12-05', how: '선결제', plan: 'p4', amt: 1, next: true });
+  const x = both(S => L.payEdit(S, pay(S, 'op'), { date: '2026-12-06' }, { now: now() }), S => L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() }), b);
+  for (const r of [x.r, x.q]) { assert.equal(r.conflicts.length, 0); assert.equal(L.openPrepays(r.data, r.data.members.find(m => m.id === 'm1')).length, 0); assert.equal(pay(r.data, 'op').date, '2026-12-06'); }
+});
+test('v36: 예정 표시 뒤 다른 기기에서 적은 결제를 지웠으면 예정 표시는 남음', () => {
+  const x = both(S => L.setDue(S, S.members[0], true, '2026-12-25', { now: now() }), S => { L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() }); L.payDel(S, S.payments.at(-1), { now: now() }); });
+  for (const r of [x.r, x.q]) { assert.equal(r.conflicts.length, 0); const m = r.data.members.find(m => m.id === 'm1'); assert.equal(m.due, true); assert.equal(m.dueOn, '2026-12-25'); }
+});

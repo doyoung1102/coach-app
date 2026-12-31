@@ -52,3 +52,7 @@ test('이전 회원: 두 기기에서 모두 바꾸면 합치고, 그만은 남�
   for (const x of both({}, m => A.setAgree(m, false, '2027-05-01'), m => { m.again = { d: '2027-06-01' }; })) assert.ok(A.agreed(x));   // 그만 뒤에 새로 동의
   for (const x of both({}, m => { m.ct = { k: ['1m'], d: '2027-05-01' }; }, m => { m.rest = ''; A.setEnd(null, m, '종료', '', '2027-05-01'); })) { assert.equal(x.rest, ''); x.rest = '종료'; A.setEnd(S(x), x, '', '', '2027-07-01'); assert.deepEqual(R(x, '2027-08-01'), ['1m']); }
 });
+test('v36: 종료한 다음 달 1일부터 종료 칸에서 숨김, 날을 모르면 안 숨김', () => {
+  const S = { lessons: [{ mid: 'b', date: '2026-11-20', status: 'ok' }], members: [] }, m = o => ({ id: 'a', rest: '종료', ...o }), h = (x, d) => A.endHidden(S, x, d);
+  assert.deepEqual([h(m({ endAt: '2026-12-31' }), '2026-12-31'), h(m({ endAt: '2026-12-31' }), '2027-01-01'), h(m({ endAt: '2026-12-01' }), '2026-12-31'), h(m({ id: 'b' }), '2026-12-01'), h(m({}), '2027-05-01'), h(m({ rest: '', endAt: '2026-01-01' }), '2026-12-01')], [false, true, false, true, false, false]);
+});
