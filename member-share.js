@@ -5,6 +5,7 @@
 import { leftOf, inCur, isEnd, numOf, rnState, mkOf, mkFrom, gPid, gPays, gLeft, gCame, isGm } from './logic.js';
 import { urlOf } from './clip.js';
 import * as RL from './rule.js';
+import { askViewOf } from './ask.js';
 
 const at = l => l.date + l.time;
 const asc = (a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0;
@@ -76,15 +77,17 @@ export function findWho(S, mid) {
 // 그룹 휴강 (docs/spec/goff.md). 계산은 rule.js goffViewOf 값이고, 여기 적은 칸만 보낸다(다른 반원의 이름·답·희망 인원수는 보내지 않는다)
 //   st: 'wait' 답 기다림·코치 확정 전 | 'want' 보강하기로 함 | 'mk' 보강 잡힘 | 'dc' 휴강 할인, w: 'y' 보강 | 'n' 할인, min: 보강 최소 인원, ea: 할인받으면 얼마인지(모르면 칸 없음), amt: 확정된 할인액
 export const goffOut = a => (a || []).map(o => ({ g: true, id: String(o.id), d: o.d, t: o.t, st: o.st, w: o.w || '', wt: +o.wt || 0, by: o.by || '', ask: !!o.ask, min: +o.min || 3, ...(o.nx ? { nx: true } : {}), ...(+o.ea > 0 ? { ea: +o.ea } : {}), ...(+o.amt > 0 ? { amt: +o.amt } : {}), ...(o.mt ? { mt: { d: o.mt.d, t: o.mt.t } } : {}) }));
-export function buildGView(S, g, p, { today, rl, of }) {
+// 개인레슨 상담 (docs/spec/ask.md). ak: 서버 준비가 됐을 때만 true. on: 새로 요청할 수 있는지, n: 회차당 보강 횟수, id·st: 마지막 요청('wait' | 'talk' | 'end'). 메모와 보류·전환 여부는 보내지 않는다
+export const askOut = q => !q ? null : { on: !!q.on, ...(+q.n > 0 ? { n: +q.n } : {}), ...(q.id ? { id: String(q.id), st: ['wait', 'talk'].includes(q.st) ? q.st : 'end' } : {}) };
+export function buildGView(S, g, p, { today, rl, of, ak }) {
   if (!g || !p || g.end || p.out) return null;
   const V = rl ? RL.gViewOf(S, g, p, today) : null, O = of ? goffOut(RL.goffViewOf?.(S, g, p, today)) : [], cut = d => V && (p.cut || []).includes(d) ? { cut: true } : {};
-  const id = gPid(g, p), away = d => (p.outs || []).some(([a, b]) => b && d >= a && d < b), abs = d => (p.abs || []).includes(d);   // away: 반에서 빠져 있던 기간 (logic.js gAway와 같게)
+  const K = ak ? askOut(askViewOf(S, g, p)) : null, id = gPid(g, p), away = d => (p.outs || []).some(([a, b]) => b && d >= a && d < b), abs = d => (p.abs || []).includes(d);   // away: 반에서 빠져 있던 기간 (logic.js gAway와 같게)
   const mine = S.lessons.filter(l => l.gid === g.id && (isGm(l) ? l.who.includes(id) : l.date >= (p.since || '') && !away(l.date)));
   const st = l => l.status !== 'ok' ? 'off' : (isGm(l) ? gCame(l).includes(id) : !abs(l.date)) ? 'ok' : 'abs';
   const last = gPays(S, g, p).filter(x => +x.c > 0).reduce((a, x) => !a || x.date >= a.date ? x : a, null), total = last ? +last.c : +(p.total ?? 4) || 0, left = Math.max(0, gLeft(S, g, p));
   return {
-    v: 1, ...ruleOut(V), ...(O.length ? { off: O } : {}), grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
+    v: 1, ...ruleOut(V), ...(O.length ? { off: O } : {}), ...(K ? { ask: K } : {}), grp: String(g.name || '그룹 레슨'), name: String(p.name || ''), place: String(S.venue?.name || ''), coach: String(S.coach || ''), total, left, done: Math.max(0, total - left),
     next: mine.filter(l => l.status === 'plan' && l.date >= today).sort(asc).slice(0, 12).map(l => { const r = V?.r?.[l.id]; return { ...(r ? { id: String(l.id) } : {}), d: l.date, t: l.time, dur: +l.dur || 50, mk: isGm(l), ...(!isGm(l) && abs(l.date) ? { abs: true, ...cut(l.date) } : {}), ...(r ? { r } : {}) }; }),
     past: mine.filter(l => l.status !== 'plan').sort(asc).reverse().slice(0, 60).map(l => ({ d: l.date, t: l.time, st: st(l), n: null, mk: isGm(l), ...(!isGm(l) && st(l) === 'abs' ? cut(l.date) : {}), ...(V && isGm(l) && st(l) === 'abs' && (l.gx || []).includes(id) ? { cut: true } : {}), ...(V && st(l) === 'off' && typeof l.gf?.r?.[id] === 'number' ? { dc: true } : {}) })),
     notes: [],
@@ -94,10 +97,10 @@ export function buildGView(S, g, p, { today, rl, of }) {
 // 서버는 한 명이라도 10만 자를 넘으면 전체를 거절한다. 서버가 세는 글자에는 , 와 : 뒤의 빈칸도 들어가므로 넉넉히 센다
 const tooBig = d => { const j = JSON.stringify(d); return j.length + (j.match(/[,:]/g) || []).length > 100000; };
 // 한 명의 내용이 너무 크거나 만들다 오류가 나면 그 사람만 건너뛴다(화면은 지난번 내용 그대로). 다른 사람 것은 그대로 올라간다
-export const buildItems = (S, links, today, req, cmt, hol, rn, rl, of) => links.flatMap(k => {
+export const buildItems = (S, links, today, req, cmt, hol, rn, rl, of, ak) => links.flatMap(k => {
   try {
     const w = findWho(S, k.mid); if (!w) return [];
-    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn, rl, of }) : buildGView(S, w.g, w.p, { today, rl, of });
+    const data = w.m ? buildView(S, w.m, { notesFrom: k.notesFrom, today, req, cmt, hol, rn, rl, of }) : buildGView(S, w.g, w.p, { today, rl, of, ak });
     return tooBig(data) ? [] : [{ mid: k.mid, data }];
   } catch (e) { return []; }
 });
@@ -122,10 +125,10 @@ export const inviteText = (S, m, url) => `${m.name}님, 남은 레슨과 다음 
 
 // 저장(save_coach_state)이 성공한 직후에만 부른다. snap: 방금 저장한 내용, version: 그때 받은 버전
 // 돌려주는 값: 바뀐 회원 수, -1(그사이 버전이 바뀜 → 다음 저장 때 다시)
-export async function pushViews(sb, snap, version, today, req, cmt, hol, rn, rl, of) {
+export async function pushViews(sb, snap, version, today, req, cmt, hol, rn, rl, of, ak) {
   const links = await listLinks(sb);
   if (!links.length) return 0;
-  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol, rn, rl, of) });
+  return rpc(sb, 'mv_push', { p_version: version, p_items: buildItems(snap, links, today, req, cmt, hol, rn, rl, of, ak) });
 }
 
 // ---------- 레슨 변경 신청 (supabase-member-request.sql) ----------
@@ -168,3 +171,7 @@ export const listRenews = sb => rpc(sb, 'mv_renew_list');
 // [{ mid, lid, d: 쉰 레슨의 날짜, w: 'y' 보강을 원해요 | 'n' 미뤄도 괜찮아요, at }] SQL 실행 전이면 code 'NO_SQL'
 // 레슨의 날짜가 d와 같을 때만 그 레슨의 답이고, l.of.wt보다 at이 나중일 때만 새 답이다. 답만으로는 일정·횟수·결제가 바뀌지 않는다
 export const listOffs = sb => rpc(sb, 'mv_off_list');
+
+// ---------- 개인레슨 상담 (supabase-member-ask.sql, docs/spec/ask.md) ----------
+// [{ id, mid: 'g:반:반원', days: [0~6], slots: ['am'|'pm'|'eve'], st: 'wait' | 'cancel', at, offAt: 취소한 시각 또는 null }] 오래된 것부터. SQL 실행 전이면 code 'NO_SQL'
+export const listAsks = sb => rpc(sb, 'mv_ask_list');

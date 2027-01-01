@@ -232,3 +232,19 @@ test('그룹 휴강: 반원 화면은 of가 꺼져 있거나 자료가 없으면
 test('그룹 휴강: buildItems가 of를 반원에게도 전함 (rule.js에 계산이 있을 때)', { skip: !RL.goffViewOf }, () => {
   const s = RUS(), g = s.groups[0], p = g.people[1], it = of => buildItems(s, [{ mid: 'g:g1:px' }], opt.today, true, true, true, true, true, of)[0].data; assert.ok(!('off' in it(false))); assert.deepEqual(it(true).off || [], goffOut(RL.goffViewOf(s, g, p, opt.today)));
 });
+
+// ---------- 개인레슨 상담 (docs/spec/ask.md) ----------
+import { askOut, listAsks } from '../member-share.js';
+test('상담: 약속한 칸만, 반원에게만, ak가 없으면 전과 같음', () => {
+  assert.equal(askOut(null), null); assert.deepEqual(askOut({ on: 1, n: 0, id: 'a', st: 'hold', memo: '비밀' }), { on: true, id: 'a', st: 'end' }); assert.deepEqual(askOut({ on: false, n: 2, id: 'a', st: 'talk' }), { on: false, n: 2, id: 'a', st: 'talk' });
+  const s = RUS(), g = s.groups[0], p = g.people[1], j = k => JSON.stringify(buildGView(s, g, p, { ...ro, of: true, ...k })), v0 = j(); assert.equal(j({ ak: false }), v0);
+  const { ask, ...rest } = JSON.parse(j({ ak: true })); assert.equal(ask.on, true); assert.equal(JSON.stringify(rest), v0);
+  s.asks = [{ id: 'q1', gid: g.id, pid: p.id, name: p.name, gn: '', days: [1], slots: [], at: 5, st: 'hold', stAt: 6, memo: '비밀 메모', log: [] }]; const x = j({ ak: true }); assert.equal(JSON.parse(x).ask.st, 'end'); assert.ok(!/비밀|hold/.test(x)); assert.ok(!('id' in buildGView(s, g, g.people[0], { ...ro, ak: true }).ask));
+  s.asks = []; s.askOff = true; assert.ok(!('ask' in buildGView(s, g, p, { ...ro, ak: true })));
+});
+test('상담: buildItems·pushViews는 맨 끝 ak를 반원에게만 전함', async () => {
+  const s = RUS(), g = s.groups[0], mid = gMid(g, g.people[1]), ls = [{ mid: s.members[0].id }, { mid }], it = ak => buildItems(s, ls, ro.today, false, false, false, false, true, true, ak);
+  const [m, p] = it(true); assert.ok(!('ask' in m.data)); assert.ok(p.data.ask.on); assert.ok(!it().some(x => 'ask' in x.data));
+  let got; const sb = { rpc: async (f, a) => { if (f === 'mv_push') got = a; return { data: f === 'mv_list' ? ls : f === 'mv_ask_list' ? [] : 1 }; } }; await pushViews(sb, s, 3, ro.today, false, false, false, false, true, true, true); assert.ok(got.p_items[1].data.ask.on);
+  assert.deepEqual(await listAsks(sb), []); await assert.rejects(listAsks({ rpc: async () => ({ error: { code: 'PGRST202' } }) }), e => e.code === 'NO_SQL');
+});

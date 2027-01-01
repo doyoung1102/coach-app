@@ -5,6 +5,7 @@
 
 import { leftRaw, startRenew, applyStatus, dropMr, cutMiss, autoStartFor, gPid, gLeft, isEnd, HELD, isGm, gCame, gmNames, gPend, gBooked } from './logic.js';
 import { mergeCt, mergeAgain } from './again.js';
+import { mergeAsks } from './ask.js';
 
 // 데이터에 붙는 동기화 칸 (내용 비교에서 뺀다)
 export const SYNC_KEYS = ['owner', 'dev', 'devName', 'savedAt', 'syncWhy'];
@@ -525,6 +526,8 @@ export function merge(base, mine, theirs, opts = {}) {
     const v = field(B?.[k], M[k], T[k]);
     if (v !== undefined) data[k] = clone(v);
   }
+  if (M.asks && T.asks && !eq(M.asks, T.asks)) data.asks = mergeAsks(M.asks, T.asks);   // 개인레슨 상담: 한 건씩 (지우는 일은 없다)
+  else if (M.asks || T.asks) data.asks = clone(M.asks || T.asks);
   { const a = [M.rnAt, T.rnAt].filter(Boolean).sort()[0]; if (a) data.rnAt = a; }   // 자리 보류를 처음 연 날은 이른 쪽
   // 한쪽에서 결제 예정으로 표시하고, 그 뒤에 다른 쪽에서 결제를 받았으면 예정 표시를 지운다
   if (B) { const old = new Set(B.hist.map(histKey)); for (const m of members) if (m.due) {

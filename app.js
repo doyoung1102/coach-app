@@ -10,6 +10,7 @@ import * as HOL from './holiday.js';
 import * as AG from './again.js';
 import * as T from './team.js';
 import * as RL from './rule.js';
+import * as AK from './ask.js';
 import { MANNERS, pickOf } from './manner.js';
 const { HELD, ymd, md, isEnd, isHold, active } = L;
 
@@ -560,14 +561,14 @@ function todayHtml() {
 // 오늘 화면 "챙길 일 N건": 코치님이 하실 일만 센다. 회원 답을 기다리는 공휴일 레슨(wait)은 세지 않고 목록에서만 보인다
 function todo() {
   const c = careCounts(), h = holDays().flatMap(x => x.ls).filter(x => x.st !== 'go'), wait = h.filter(x => x.st === 'ask').length, a = AG.list(S, todayNow());
-  const rn = S.members.filter(renNew), rs = rn.filter(needRenew).length, ov = S.members.filter(m => waitOf(m)?.over && !renNew(m)).length, req = reqTodo().length, cmt = cmtTodo().length, P = [['레슨 신청', req], ['휴강 규칙', ruleWant() ? 1 : 0], ['새 댓글', cmt], ['공휴일', h.length - wait], ['재등록 답', rn.length], ['재등록 대기 끝', ov], ['재등록', c.renew - ov - rs], ['휴강 정하기', c.goff], ['정산·할인', c.settle], ['보강', c.makeup], ['결제 예정', c.due], ['이전 회원', new Set([...a.tell, ...a.talk, ...a.old, ...a.none].map(x => (x.m || x).id)).size]].filter(x => x[1]);
-  return { n: P.reduce((s, x) => s + x[1], 0), hot: req + cmt + rn.length > 0 || h.some(x => ['yes', 'no', 'flip'].includes(x.st)), wait, txt: P.map(x => x.join(' ')).join(' · ') };
+  const rn = S.members.filter(renNew), rs = rn.filter(needRenew).length, ov = S.members.filter(m => waitOf(m)?.over && !renNew(m)).length, req = reqTodo().length, cmt = cmtTodo().length, ask = AK.askTodo(S).length, P = [['레슨 신청', req], ['휴강 규칙', ruleWant() ? 1 : 0], ['개인레슨 상담', ask], ['새 댓글', cmt], ['공휴일', h.length - wait], ['재등록 답', rn.length], ['재등록 대기 끝', ov], ['재등록', c.renew - ov - rs], ['휴강 정하기', c.goff], ['정산·할인', c.settle], ['보강', c.makeup], ['결제 예정', c.due], ['이전 회원', new Set([...a.tell, ...a.talk, ...a.old, ...a.none].map(x => (x.m || x).id)).size]].filter(x => x[1]);
+  return { n: P.reduce((s, x) => s + x[1], 0), hot: req + cmt + ask + rn.length > 0 || h.some(x => ['yes', 'no', 'flip'].includes(x.st)), wait, txt: P.map(x => x.join(' ')).join(' · ') };
 }
 function todoBar({ n, hot, wait, txt }) {
   if (!n && !wait) return '';
   return `<button class="cmbar${hot ? '' : ' todo'}" id="todoBar" data-act="todoOpen"><span><b>${n ? `챙길 일 ${n}건` : '회원 답을 기다리는 중'}</b><small>${n ? txt : `공휴일 레슨 ${wait}건`}</small></span>${IC.r}</button>`;
 }
-const todoHtml = () => (reqBar() + ruleBar() + cmtBar() + holBar() + careHtml(true) + agBar()) || '<div class="empty">지금은 챙길 일이 없어요.</div>';
+const todoHtml = () => (reqBar() + askBar() + ruleBar() + cmtBar() + holBar() + careHtml(true) + agBar()) || '<div class="empty">지금은 챙길 일이 없어요.</div>';
 function openTodo() { fromTodo = false; openSheet('챙길 일', `<div id="todoList">${todoHtml()}</div>`); }
 function openDayMore() {
   const ps = S.lessons.filter(l => l.date === curDate && l.status === 'plan' && shown(l)), n = T.packs(S, ps).length, gm = ps.filter(L.isGm).length, mi = (a, t, x) => `<button class="mi" data-act="${a}"><span>${t}<small>${x}</small></span></button>`;
@@ -653,14 +654,14 @@ function settle(k) {
   const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
   return { d, pays, tot, held, mins, est: sumV(earnItems(ym)), how: P.mode === 'rate' ? `비율제 ${+P.rate || 0}%${gHow()}` : `시급제 ${won(P.hourly)}` };
 }
-const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + ruleCard() + renSetHtml() + hdayHtml() + '<h2>오늘의 매너 한 줄</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
+const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + ruleCard() + askSetHtml() + renSetHtml() + hdayHtml() + '<h2>오늘의 매너 한 줄</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
 function moreHtml() {
   if (MORE[moreView]) return `<div class="nar"><div class="hd"><button class="ib" data-x="more" data-v="" aria-label="더보기로 돌아가기">${IC.l}</button><div class="tt"><h1>${MORE[moreView][0]}</h1></div></div>${MORE[moreView][1]()}</div>`;
   const s = settle(0), p0 = S.products[0];
   const mi = (k, t, x) => `<button class="mi" data-x="more" data-v="${k}"><span>${t}<small>${x}</small></span>${IC.r}</button>`;
   return `<div class="hd"><div class="tt"><h1>더보기</h1></div></div><div class="mg"><div><button class="card" data-x="more" data-v="pay"><div class="kv"><b style="font-size:18px">${s.d.getMonth() + 1}월 정산</b><b>자세히</b></div>
   <div style="color:var(--sub);margin-top:6px">예상 내 수입</div><div class="money">${won(s.est)}</div><div class="kv"><span>결제 ${s.pays.length}건</span><b>${won(s.tot)}</b></div><div class="kv"><span>정산 방식</span><b>${s.how}</b></div></button>${acctCard()}</div>
-  <div class="list">${mi('prod', '가격 정보', p0 ? `${esc(p0.n)} ${won(p0.f)}${S.products.length > 1 ? ' 외' : ''}` : '상품, 할인')}${mi('venue', '업장 정보', esc(S.venue?.name || '이름을 넣어 주세요'))}<button class="mi" data-act="jrSet" aria-pressed="${!S.jrOff}"><span>레슨일지 창<small>진행을 누른 뒤 배운 것 적기</small></span><span class="b ${S.jrOff ? 'plan' : 'ok'}">${S.jrOff ? '꺼짐' : '켜짐'}</span></button>${mi('data', '데이터 · 백업', '백업 파일, 회원 명단 불러오기')}${mi('comm', '커뮤니티', '준비 중')}${window.APP_CONFIG?.SUPABASE_URL ? mi('acct', '계정 관리', blocked ? '확인이 필요해요' : user ? '폰과 PC가 같은 내용을 봐요' : curUid ? '인터넷 연결을 기다리는 중' : '로그인') : ''}</div></div>`;
+  <div class="list">${mi('prod', '가격 정보', p0 ? `${esc(p0.n)} ${won(p0.f)}${S.products.length > 1 ? ' 외' : ''}` : '상품, 할인')}${mi('venue', '업장 정보', esc(S.venue?.name || '이름을 넣어 주세요'))}<button class="mi" data-act="jrSet" aria-pressed="${!S.jrOff}"><span>레슨일지 창<small>진행을 누른 뒤 배운 것 적기</small></span><span class="b ${S.jrOff ? 'plan' : 'ok'}">${S.jrOff ? '꺼짐' : '켜짐'}</span></button>${gLive().length || S.asks?.length ? `<button class="mi" data-act="askOpen"><span>개인레슨 상담<small>${AK.askTodo(S).length ? `기다리는 요청 ${AK.askTodo(S).length}건` : S.asks?.length ? `지금까지 ${S.asks.length}건` : '그룹 반원의 상담 요청'}</small></span>${IC.r}</button>` : ''}${mi('data', '데이터 · 백업', '백업 파일, 회원 명단 불러오기')}${mi('comm', '커뮤니티', '준비 중')}${window.APP_CONFIG?.SUPABASE_URL ? mi('acct', '계정 관리', blocked ? '확인이 필요해요' : user ? '폰과 PC가 같은 내용을 봐요' : curUid ? '인터넷 연결을 기다리는 중' : '로그인') : ''}</div></div>`;
 }
 // 평소에는 숨기고, 코치님이 하실 일이 있을 때만(확인 필요·새 비밀번호·로그인 전) 정산 아래에 보여 준다. 로그아웃은 계정 관리 안에 있다
 function acctCard() {
@@ -838,6 +839,42 @@ async function offLoad(force) {
   if (ch.length) toast(ch.length === 1 ? `${labelOf(ch[0])}님이 ${md(ch[0].date)} 휴강에 "${ch[0].of.w === 'y' ? '보강을 원해요' : '미뤄도 괜찮아요'}"라고 답했어요` : `휴강 답이 ${ch.length}건 왔어요`);
   return true;
 }
+// ---------- 개인레슨 상담 (ask.js, docs/spec/ask.md): 요청을 받아 상태만 적는다. 일정·횟수·결제는 바꾸지 않는다 ----------
+let akOn = false, akAt = 0, akNoAt = 0, akGen = 0;
+async function askLoad(force) {
+  if (!mvReady() || !MV.listAsks || Date.now() - akNoAt < 600000 || (!force && Date.now() - akAt < 5000)) return false;
+  const ep = EP.take(), g = ++akGen; akAt = Date.now(); let x;
+  try { x = await MV.listAsks(sb); if (!EP.ok(ep) || g !== akGen) return false; }
+  catch (e) { if (EP.ok(ep) && e.code === 'NO_SQL') { akNoAt = Date.now(); akOn = false; } return false; }
+  if (!akOn) { akOn = true; mvDue = true; }       // 처음 성공: 반원 화면에 버튼이 보이게 한 번 더 올림
+  if (pushing || pulling || pendingApply || blocked) return false;
+  const { add, off } = AK.takeAsks(S, x || []); if (!add.length && !off.length) return true;
+  save(); render(); askFill(); const a = add[0] || off[0], n = add.length + off.length;
+  toast(n > 1 ? `개인레슨 상담 소식이 ${n}건 왔어요` : `${a.name}님이 개인레슨 상담을 ${add.length ? '요청했어요' : '취소했어요'}`); return true;
+}
+const ASK_C = { wait: 'warn', talk: 'due', done: 'ok', hold: 'hold', cancel: 'plan' }, askB = a => `<span class="b ${ASK_C[a.st] || 'plan'}">${AK.ASK_ST[a.st] || ''}</span>`;
+const askDay = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const askBar = () => { const l = AK.askTodo(S); return l.length ? `<button class="cmbar" id="akBar" data-act="askOpen">${IC.msg}<span><b>개인레슨 상담 요청 ${l.length}건</b><small>${esc(l[0].name)}님${l.length > 1 ? ` 외 ${l.length - 1}명` : ''}이 기다리고 있어요</small></span>${IC.r}</button>` : ''; };
+const askP = a => { const g = grp(a.gid), p = g?.people.find(x => L.gPid(g, x) === a.pid); return p && { g, p }; };
+function asksHtml() {
+  const all = AK.asksOf(S), sec = (k, t) => { const l = all.filter(a => a.st === k); return l.length ? `<h2 class="rs">${t} <small>${l.length}건</small></h2><div class="list">${l.map(a => `<button class="li" style="grid-template-columns:1fr auto" data-act="askOne" data-id="${esc(a.id)}"><span class="nm" style="white-space:normal">${esc(a.name)}<small style="white-space:normal">${esc(a.gn)} · ${esc(AK.wantTxt(a))}${a.memo ? ' · 메모 있음' : ''}</small></span><span class="n">${askDay(a.at).split(' ')[0]}</span></button>`).join('')}</div>` : ''; };
+  return ['wait', 'talk', 'hold', 'done', 'cancel'].map(k => sec(k, AK.ASK_ST[k])).join('') || `<div class="empty">아직 상담 요청이 없어요.</div><p class="meta">${S.askOff ? '반원 화면에서 버튼을 숨겨 두셨어요. 더보기 → 업장 정보에서 켤 수 있어요.' : mvReady() ? akOn ? '그룹 반원이 본인 화면에서 "개인레슨 상담 받기"를 누르면 여기에 쌓여요.' : '서버 준비(supabase-member-ask.sql)를 한 번 실행하면 쓸 수 있어요.' : '로그인하면 쓸 수 있어요.'}</p>`;
+}
+const openAsks = () => openSheet('개인레슨 상담', `<div id="askList">${asksHtml()}</div>`);
+function openAsk(id) {
+  const a = (S.asks || []).find(x => x.id === id); if (!a) return openAsks(); const w = askP(a), I = `data-id="${esc(a.id)}"`, kv = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
+  openSheet(`${a.name} 상담`, `<div class="card" id="askBox" ${I} data-sig="${esc(JSON.stringify([a.st, a.memo]))}">${kv('지금 상태', askB(a))}${kv('반', esc(a.gn) + (w && !w.p.out && !w.g.end ? '' : ' · 지금은 반에 없어요'))}${kv('원하는 때', esc(AK.wantTxt(a)))}${kv('요청한 때', askDay(a.at))}${w?.p.phone ? kv('연락처', esc(w.p.phone)) : ''}</div>
+  <div class="card"><h2>상태 바꾸기</h2><div class="g2">${['wait', 'talk', 'done', 'hold'].map(k => `<button class="btn ${a.st === k ? 'pri' : ''}" data-act="askSt" ${I} data-k="${k}" aria-pressed="${a.st === k}" ${k === 'wait' && AK.askGone(a) ? 'disabled' : ''}>${AK.ASK_ST[k]}</button>`).join('')}</div><p class="meta" style="margin-bottom:0">반원 화면에는 "상담 요청됨"과 "코치님이 확인했어요"만 보여요. 보류나 전환 완료로 바꾸면 처음 버튼으로 돌아가요.</p></div>
+  ${a.st === 'done' ? `<button class="btn pri w" style="margin-bottom:12px" data-act="askReg" ${I}>개인레슨 회원으로 등록하기</button><p class="meta">이름${w?.p.phone ? '과 연락처' : ''}를 채운 회원 추가 창이 열려요. 반에서 빼기와 결제는 따로 해 주세요.</p>` : ''}
+  <div class="card"><label for="akMemo" style="margin-top:0">상담 메모 <small>코치님만 보여요</small></label><textarea id="akMemo" rows="3" maxlength="500">${esc(a.memo || '')}</textarea><button class="btn w" style="margin-top:8px" data-act="askMemo" ${I}>메모 저장</button></div>
+  <div class="card"><h2>지난 기록</h2>${(a.log || []).slice().reverse().map(x => kv(askDay(x.t), x.to === 'wait' && x.t === a.at ? '상담 요청' : AK.ASK_ST[x.to] || '')).join('')}</div>`, { act: 'askOpen' });
+}
+// 다른 기기나 회원이 바꾼 내용을 열어 둔 창에 보인다. 메모를 적는 중이면 그대로 둔다
+function askFill() {
+  if (!$('sheet').classList.contains('open')) return; if ($('askList')) { $('askList').innerHTML = asksHtml(); return; }
+  const b = $('askBox'), a = b && (S.asks || []).find(x => x.id === b.dataset.id); if (a && b.dataset.sig !== JSON.stringify([a.st, a.memo]) && document.activeElement !== $('akMemo') && $('akMemo').value === $('akMemo').defaultValue) openAsk(a.id);
+}
+const askSetHtml = () => `<div class="card"><h2>개인레슨 상담 버튼</h2><label class="ck" style="margin-top:0"><input type="checkbox" id="akMv" ${S.askOff ? '' : 'checked'}> 그룹 반원 화면에 보이기</label><p class="meta" style="margin-bottom:0">반원이 "개인레슨 상담 받기"를 누르면 챙길 일에 떠요. 숨겨도 받은 상담은 그대로 남아요.${!mvReady() ? ' 로그인하면 쓸 수 있어요.' : !akOn ? ' 서버 준비(supabase-member-ask.sql)를 한 번 실행하면 쓸 수 있어요.' : ''}</p></div>`;
 // ---------- 규칙 설정 ----------
 function openRule() {
   const R = RL.ruleOf(S), on = R?.gt ? R : null, ot = !!R?.ot, v = R || RL.DEF, n = (id, t, x, u) => `<label for="${id}">${t}</label><div class="un"><input id="${id}" inputmode="numeric" maxlength="2" value="${esc(x)}"><span>${u}</span></div>`;
@@ -1500,6 +1537,15 @@ document.addEventListener('click', async e => {
       const g = grp(d.g), i = +d.i, p = g?.people[i]; if (!p || !lid) return; const on = d.act === 'gzOn'; if (!d.sure) { b.dataset.sure = 1; b.textContent = on ? '한 번 더 누르면 돌려드림' : '한 번 더 누르면 취소'; return; }
       if (!RL.setGz(S, lid, L.gPid(g, p), on ? todayNow() : '')) return; save(); render(); openGP(g, i); return toast(on ? `${p.name}님께 돌려드린 것으로 적었어요. 정산 금액에는 들어가지 않아요` : '돌려드림을 취소했어요');
     }
+    case 'askOpen': openAsks(); return askLoad(true);
+    case 'askOne': return openAsk(d.id);
+    case 'askSt': {
+      const a = (S.asks || []).find(x => x.id === d.id), old = a?.st, memo = $('akMemo')?.value; if (!a) return openAsks(); if (memo != null && memo !== $('akMemo').defaultValue) AK.setAskMemo(S, a.id, memo);
+      if (!AK.setAsk(S, a.id, d.k)) { save(); return openAsk(a.id); } save(); render(); openAsk(a.id);
+      return toast(`${a.name}님 상담: ${AK.ASK_ST[d.k]}`, old === 'cancel' ? null : () => { const x = (S.asks || []).find(y => y.id === d.id); if (x?.st !== d.k || !AK.setAsk(S, d.id, old)) return false; save(); render(); askFill(); }, null, `${a.name}님 상담 상태를 바꾼 것`);
+    }
+    case 'askMemo': if (AK.setAskMemo(S, d.id, $('akMemo').value)) { save(); openAsk(d.id); toast('메모를 저장했어요'); } else toast('바뀐 것이 없어요'); return;
+    case 'askReg': { const a = (S.asks || []).find(x => x.id === d.id), w = a && askP(a); if (!a) return; openMember(null); $('fName').value = w?.p.name || a.name; $('fPhone').value = w?.p.phone || ''; return; }
     case 'ofW': {
       if (!lid?.of || lid.status !== 'off') return; if (L.mkOf(S, lid)) return toast('이미 보강을 잡았어요');
       const old = lid.of; RL.setWant(lid, d.w === 'y' ? 'y' : 'n', 'c'); save(); render(); offFill(); const st = RL.offState(S, lid, todayNow());
@@ -1855,7 +1901,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v40';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v41';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -1987,7 +2033,7 @@ function setUser(u) {
     switchAccount(user?.id || null);
     pulledOK = false; blocked = null; conflict = null; acctCtx = null; fails = 0; lastPull = 0; srvData = null; lastSv = null; guestAsked = false; clearTimeout(pushT);
     mvSrc = null; mvLinks = null; mvErr = ''; mvDue = true; mvNoAt = 0; mvAt = 0; mvBusy = false; gOn = null;
-    reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear(); rlOn = false; rlNoAt = 0; ofOn = false; ofAt = 0; ofNoAt = 0; ofGen++;
+    reqs = []; reqOn = false; reqAt = 0; reqNoAt = 0; reqBusy = false; reqMine.clear(); rlOn = false; rlNoAt = 0; ofOn = false; ofAt = 0; ofNoAt = 0; ofGen++; akOn = false; akAt = 0; akNoAt = 0; akGen++;
     cmts = []; cmtOn = false; cmtAt = 0; cmtNoAt = 0; cmtGen++; cmtDraft.clear(); cmtNew.clear(); cmtSent.clear();
     anss = []; ansOn = false; ansAt = 0; ansNoAt = 0; ansGen++;
     rens = []; renOn = false; renAt = 0; renNoAt = 0; renGen++; renShown = '';
@@ -2163,7 +2209,7 @@ async function cloudPull(force) {
     if (error) throw error;
     pulledOK = true;
     await handleRow(row, ep);
-    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad(), ansLoad(), renLoad(), offLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
+    if (EP.ok(ep)) Promise.all([reqLoad(), cmtLoad(), ansLoad(), renLoad(), offLoad(), askLoad()]).then(() => { if (mvDue && EP.ok(ep)) mvPush(); });   // 변경 신청·댓글 받기 → 지난번에 못 올린 회원 화면 내용 (기다리지 않음)
     return EP.ok(ep);
   })();
   pulling = me;
@@ -2892,12 +2938,12 @@ function openMemberView(id) {                      // 회원에게 실제로 보
 }
 
 function openGView(m) {                            // 그룹 반원 화면 미리보기
-  const V = MV.buildGView(S, m.gp.g, m.gp.p, { today: TODAY, rl: true, of: true }), P = { ok: '참석', abs: '결석', off: '휴강' }, back = { act: 'gpBack', id: m.id };
+  const V = MV.buildGView(S, m.gp.g, m.gp.p, { today: TODAY, rl: true, of: true, ak: true }), P = { ok: '참석', abs: '결석', off: '휴강' }, back = { act: 'gpBack', id: m.id };
   if (!V) return openSheet(`${m.name}님 화면 미리보기`, '<div class="empty">반에서 뺀 반원에게는 화면이 보이지 않아요.</div>', back);
   const li = (l, x) => `<div class="li m" style="cursor:default;grid-template-columns:58px 1fr"><span class="t">${md(l.d)}</span><span class="nm">${DAYS[wdOf(l.d)]}요일 ${esc(l.t)}${x ? `<small>${x}</small>` : ''}</span></div>`;
   openSheet(`${m.name}님 화면 미리보기`, `<p class="meta">반원님 화면에 나오는 내용이에요. ${V.pay ? '' : '결제 금액·'}연락처·다른 반원 이름은 보이지 않아요.</p>
   <div class="hero"><div class="k">${[V.grp, V.place, V.coach].filter(Boolean).map(esc).join(' · ')}</div><div class="hi"><b style="font-size:20px">남은 레슨</b><div class="lf"><b style="font-size:52px;line-height:1">${V.left}회</b></div></div></div>
-  ${pvPay(V)}<h2>다가오는 수업</h2>${V.next.length ? `<div class="list">${V.next.map(l => li(l, l.mk ? '보강' : l.abs ? (l.cut ? '불참 · 1회 차감' : '결석 예정') : '')).join('')}</div>` : '<div class="empty">예정된 수업이 없어요.</div>'}
+  ${pvPay(V)}${V.ask && akOn ? `<p class="meta">개인레슨 상담: <b>${V.ask.st === 'wait' ? '상담 요청됨' : V.ask.st === 'talk' ? '코치님이 확인했어요' : '상담 받기 버튼이 보여요'}</b></p>` : ''}<h2>다가오는 수업</h2>${V.next.length ? `<div class="list">${V.next.map(l => li(l, l.mk ? '보강' : l.abs ? (l.cut ? '불참 · 1회 차감' : '결석 예정') : '')).join('')}</div>` : '<div class="empty">예정된 수업이 없어요.</div>'}
   <h2>지난 수업</h2>${V.past.length ? `<div class="list">${V.past.map(l => li(l, P[l.st] + (l.mk ? ' · 보강' : ''))).join('')}</div>` : '<div class="empty">아직 지난 수업이 없어요.</div>'}`, back);
 }
 
@@ -2912,7 +2958,7 @@ const mvReady = () => !!(sb && user) && acc().mode !== 'basic';
 async function mvPush() {
   if (!mvReady() || !mvSrc || Date.now() - mvNoAt < 600000) return null;
   const ep = EP.take(), src = mvSrc; mvDue = false;
-  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn, ansOn, renOn && !!src.data.rnMv, rlOn, ofOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
+  try { const n = await MV.pushViews(sb, src.data, src.ver, todayNow(), reqOn, cmtOn, ansOn, renOn && !!src.data.rnMv, rlOn, ofOn, akOn); if (!EP.ok(ep)) return null; if (n === -1) mvDue = true; return n; }
   catch (e) { if (!EP.ok(ep)) return null; mvDue = true; if (e.code === 'NO_SQL') mvNoAt = Date.now(); else console.info('member view push failed', e.code || ''); return null; }
 }
 // ---------- 레슨 변경 신청 (docs/spec/member-request-handoff.md) ----------
@@ -3038,7 +3084,7 @@ function reqApply(r, pick, mode, late) {                       // 기다리는 �
     save(); render();
   }, null, `${name} 시간 변경 취소. ${tell}`);
 }
-setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); if (ansOn) ansLoad(); if (renOn) renLoad(); if (ofOn) offLoad(); }, 120000);
+setInterval(() => { if (document.hidden) return; if (reqOn) reqLoad(); if (cmtOn) cmtLoad(); if (ansOn) ansLoad(); if (renOn) renLoad(); if (ofOn) offLoad(); if (akOn) askLoad(); }, 120000);
 async function mvLoad(force) {
   if (!mvReady() || (!force && mvLinks && Date.now() - mvAt < 2000)) return;
   const ep = EP.take();
@@ -3514,6 +3560,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'akMv') { if (t.checked) delete S.askOff; else S.askOff = true; save(); render(); toast(t.checked ? '반원 화면에 상담 버튼을 보여요' : '반원 화면에서 상담 버튼을 숨겼어요'); }
   if (t.id === 'rnMv') { if (t.checked) S.rnMv = true; else delete S.rnMv; save(); render(); toast(t.checked ? '회원 화면에서 재등록 의사를 물어봐요' : '회원 화면에서 묻지 않아요'); }
   if (t.id === 'qOn') { S.qcfg = { ...(S.qcfg || {}), on: t.checked }; save(); render(); toast(t.checked ? '오늘 화면에 매너 한 줄을 보여요' : '매너 한 줄을 껐어요'); }
   if (t.id === 'qCustom') { S.qcfg = { ...(S.qcfg || {}), custom: t.value.split('\n').map(s => s.trim()).filter(Boolean) }; save(); showQuote(); toast('문구를 저장했어요'); }
