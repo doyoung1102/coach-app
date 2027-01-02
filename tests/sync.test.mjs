@@ -1360,3 +1360,12 @@ test('v36: 예정 표시 뒤 다른 기기에서 적은 결제를 지웠으면 �
   const x = both(S => L.setDue(S, S.members[0], true, '2026-12-25', { now: now() }), S => { L.startRenew(S, S.members[0], { p: P4, how: '카드', amt: 200000, today: '2026-12-22', now: now() }); L.payDel(S, S.payments.at(-1), { now: now() }); });
   for (const r of [x.r, x.q]) { assert.equal(r.conflicts.length, 0); const m = r.data.members.find(m => m.id === 'm1'); assert.equal(m.due, true); assert.equal(m.dueOn, '2026-12-25'); }
 });
+test('종료·이어가기·종료한 회원에게 다른 기기가 바꾼 고정 시간의 예정 레슨이 남지 않는다', () => {
+  const L0 = (id, slotId, date, time) => ({ id, mid: 'm', date, time, dur: 30, status: 'plan', slotId });
+  const base = () => ({ v: 1, members: [{ id: 'm', name: '가', total: 4, base: 0, since: '2026-12-01', rest: '' }], slots: [{ id: 's0', mid: 'm', day: 2, time: '06:00', dur: 30 }], lessons: [L0('a', 's0', '2027-01-05', '06:00')], groups: [], payments: [], products: [], discounts: [], hist: [], gen: [], savedAt: 1 });
+  const A = base(), B = base(); A.members[0].rest = '종료'; A.members[0].endAt = '2026-12-29'; A.lessons = []; A.slots = [{ id: 's5', mid: 'm', day: 2, time: '22:30', dur: 30 }]; A.hist = [{ t: 5, ev: 'back', mid: 'm' }]; A.savedAt = 9;
+  B.slots = [{ id: 's9', mid: 'm', day: 4, time: '22:30', dur: 30 }]; B.lessons = [L0('b', 's9', '2027-01-07', '22:30')]; B.savedAt = 8;
+  for (const [x, y] of [[A, B], [B, A]]) { const r = Y.merge(base(), structuredClone(x), structuredClone(y)); assert.equal(r.conflicts.length, 0); const ids = new Set(r.data.slots.map(s => s.id)); assert.ok(r.data.lessons.every(l => l.status !== 'plan' || ids.has(l.slotId)), JSON.stringify(r.data.lessons)); }
+  // 지난 날짜의 처리 안 한 레슨은 남고, 앞날 것만 빠진다
+  B.lessons.push(L0('p', 's9', '2026-12-31', '22:30')); B.savedAt = new Date(2027, 0, 2, 12).getTime(); for (const [x, y] of [[A, B], [B, A]]) assert.deepEqual(Y.merge(base(), structuredClone(x), structuredClone(y)).data.lessons.map(l => l.id), ['p']);
+});

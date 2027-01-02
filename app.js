@@ -654,7 +654,7 @@ function settle(k) {
   const mins = held.reduce((a, l) => a + (+l.dur || 30), 0);
   return { d, pays, tot, held, mins, est: sumV(earnItems(ym)), how: P.mode === 'rate' ? `비율제 ${+P.rate || 0}%${gHow()}` : `시급제 ${won(P.hourly)}` };
 }
-const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + ruleCard() + askSetHtml() + renSetHtml() + hdayHtml() + '<h2>오늘의 매너 한 줄</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
+const MORE = { pay: ['정산', payHtml], prod: ['가격 정보', prodHtml], venue: ['업장 정보', () => venueHtml() + ruleCard() + askSetHtml() + clipSetHtml() + renSetHtml() + hdayHtml() + '<h2>오늘의 매너 한 줄</h2>' + quoteSettingsHtml()], data: ['데이터 · 백업', dataHtml], comm: ['커뮤니티', commHtml], acct: ['계정 관리', () => accountHtml()] };
 function moreHtml() {
   if (MORE[moreView]) return `<div class="nar"><div class="hd"><button class="ib" data-x="more" data-v="" aria-label="더보기로 돌아가기">${IC.l}</button><div class="tt"><h1>${MORE[moreView][0]}</h1></div></div>${MORE[moreView][1]()}</div>`;
   const s = settle(0), p0 = S.products[0];
@@ -874,6 +874,7 @@ function askFill() {
   if (!$('sheet').classList.contains('open')) return; if ($('askList')) { $('askList').innerHTML = asksHtml(); return; }
   const b = $('askBox'), a = b && (S.asks || []).find(x => x.id === b.dataset.id); if (a && b.dataset.sig !== JSON.stringify([a.st, a.memo]) && document.activeElement !== $('akMemo') && $('akMemo').value === $('akMemo').defaultValue) openAsk(a.id);
 }
+const clipSetHtml = () => `<div class="card"><h2>레슨 영상 길이</h2>${[[30, '30초까지 (기본)'], [60, '60초까지']].map(([n, x], i) => `<label class="ck"${i ? '' : ' style="margin-top:0"'}><input type="radio" name="clSec" value="${n}" ${CLIP.secOf(S) === n ? 'checked' : ''}> ${x}</label>`).join('')}<p class="meta" style="margin-bottom:0">60초는 화질이 조금 낮아지고, 줄이고 올리는 데 시간이 더 걸려요. 이미 올린 영상은 그대로예요.</p></div>`;
 const askSetHtml = () => `<div class="card"><h2>개인레슨 상담 버튼</h2><label class="ck" style="margin-top:0"><input type="checkbox" id="akMv" ${S.askOff ? '' : 'checked'}> 그룹 반원 화면에 보이기</label><p class="meta" style="margin-bottom:0">반원이 "개인레슨 상담 받기"를 누르면 챙길 일에 떠요. 숨겨도 받은 상담은 그대로 남아요.${!mvReady() ? ' 로그인하면 쓸 수 있어요.' : !akOn ? ' 서버 준비(supabase-member-ask.sql)를 한 번 실행하면 쓸 수 있어요.' : ''}</p></div>`;
 // ---------- 규칙 설정 ----------
 function openRule() {
@@ -1901,7 +1902,7 @@ document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (
 // 흐름: 받기(pull) → 필요하면 합치기 → 조건부 저장(save_coach_state, 서버 버전이 내가 아는 것과 같을 때만)
 // 서버 SQL을 아직 실행하지 않았으면(함수·version 칸 없음) "기본 동기화": 올리기 직전에 다시 읽어 본 판과 다르면 먼저 합친 뒤 통째로 저장
 // 개인정보: 데이터 내용(이름·전화번호·메모)을 console에 찍지 않는다. 오류는 종류와 개수만.
-const APP_VER = 'coach-v41';                      // sw.js의 CACHE와 같게
+const APP_VER = 'coach-v42';                      // sw.js의 CACHE와 같게
 let sb = null, user = null, pushT = null;
 let pulledOK = false;     // 이번에 앱을 켠(로그인한) 뒤 받기에 한 번이라도 성공했나 (R11)
 let pulling = null, pushing = false, pullAgain = false, pushAgain = false, lastPull = 0, fails = 0;
@@ -3149,22 +3150,26 @@ async function mvMake(id) {
 
 
 // ---------- 레슨 클립 (clip.js, supabase-clip.sql) ----------
-// 고른 영상은 저장을 누를 때 10초로 줄여 올린다. 올리기가 끝난 뒤에만 노트를 남긴다(올리다 실패하면 적은 글과 고른 영상은 그대로)
-let clip = null, clipBusy = false;               // clip: { mid, file, url, start, dur }
+// 고른 영상은 저장을 누를 때 30초(또는 60초)로 줄여 올린다. 올리기가 끝난 뒤에만 노트를 남긴다(올리다 실패하면 적은 글과 고른 영상은 그대로)
+let clip = null, clipBusy = false;               // clip: { mid, file, url, start, dur, blob·made: 줄여 둔 영상과 그 구간, job: 올리던 자리, fail: 올리다 실패함 }
 const clipMin = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-function clipReset() { if (clip) URL.revokeObjectURL(clip.url); clip = null; }
+const clipRange = () => CLIP.range(clip.start, clip.dur, CLIP.secOf(S));
+const clipKey = () => clipRange().map(x => x.toFixed(2)).join('~');
+function clipUndo(c) { if (c.job?.p && sb && user) CLIP.remove(sb, c.job.p).catch(() => { }); c.blob = c.job = null; c.fail = false; }   // 줄여 둔 것을 버린다. 올라갔을 수도 있는 파일은 지운다 (답이 끊겨 모를 때도. 노트에 남긴 뒤에는 job이 비어 있다)
+function clipReset() { if (clip) { URL.revokeObjectURL(clip.url); clipUndo(clip); } clip = null; }
 function clipFill() { const el = $('clipBox'), m = el && mem(el.dataset.mid); if (m) el.innerHTML = clipBox(m); }
 function clipBox(m) {
   if (clip && clip.mid !== m.id && !clipBusy) clipReset();
-  const head = '<label>레슨 영상 <small>선택 · 최대 10초 · 소리 없음</small></label>';
-  if (clipBusy) return head + '<p class="meta hi" id="clipMsg" role="status">영상을 저장하는 중이에요…</p>';
+  const head = '<label>레슨 영상 <small>선택 · 최대 ' + CLIP.secOf(S) + '초 · 소리 없음</small></label>';
+  if (clipBusy) return head + '<p class="meta hi" id="clipMsg" role="status">영상을 저장하는 중이에요…</p><progress id="clipP" max="100" value="0" style="width:100%;height:10px;accent-color:var(--ink)" aria-label="진행률"></progress>';
   if (!CLIP.ready(sb, user)) return head + '<p class="meta">로그인하고 인터넷에 연결되면 영상을 넣을 수 있어요.</p>';
-  if (!clip) return head + `<div class="g2"><button class="btn" data-clip-pick="clipCam">지금 찍기</button><button class="btn" data-clip-pick="clipAlb">앨범에서 고르기</button></div>
+  if (!clip) return head + `<p class="meta" style="margin-top:0">한 가지 동작을 여러 번, 전신이 나오게 찍어주세요.</p><div class="g2"><button class="btn" data-clip-pick="clipCam">지금 찍기</button><button class="btn" data-clip-pick="clipAlb">앨범에서 고르기</button></div>
   <input type="file" id="clipCam" accept="video/*" capture="environment" hidden><input type="file" id="clipAlb" accept="video/*" hidden><p class="meta" style="margin-bottom:0">${CLIP.KEEP_DAYS}일 동안 볼 수 있고 그 뒤에는 지워져요.</p>`;
-  const long = clip.dur > CLIP.MAX_SEC + .05, [a, z] = CLIP.range(clip.start, clip.dur);
+  const max = CLIP.secOf(S), long = clip.dur > max + .05, [a, z] = clipRange();
   return head + `<video class="clip" id="clipV" src="${clip.url}#t=${a}" poster="${CLIP.BLANK}" muted playsinline preload="auto"></video>
-  ${long ? `<label for="clipS">보낼 10초 고르기 <small id="clipR">${clipMin(a)} ~ ${clipMin(z)}</small></label><input type="range" id="clipS" min="0" max="${Math.max(0, clip.dur - CLIP.MAX_SEC).toFixed(1)}" step="0.1" value="${a}">` : `<p class="meta">길이 ${Math.max(1, Math.round(clip.dur))}초</p>`}
-  <div class="g2" style="margin-top:8px"><button class="btn" data-act="clipPlay">${long ? '고른 10초 보기' : '영상 보기'}</button><button class="btn line" data-act="clipClear">영상 빼기</button></div>`;
+  ${long ? `<label for="clipS">보낼 ${max}초 고르기 <small id="clipR">${clipMin(a)} ~ ${clipMin(z)}</small></label><input type="range" id="clipS" min="0" max="${Math.max(0, clip.dur - max).toFixed(1)}" step="0.1" value="${a}">` : `<p class="meta">길이 ${Math.max(1, Math.round(clip.dur))}초</p>`}
+  ${clip.fail ? `<div id="clipNo" role="status" style="margin-top:8px"><p class="meta hi" style="margin:0 0 8px">영상을 올리지 못했어요. 줄여 둔 영상은 그대로 있어서 바로 다시 올릴 수 있어요.</p><button class="btn pri w" data-act="addNote" data-id="${esc(m.id)}">다시 올리기</button></div>` : ''}
+  <div class="g2" style="margin-top:8px"><button class="btn" data-act="clipPlay">${long ? `고른 ${max}초 보기` : '영상 보기'}</button><button class="btn line" data-act="clipClear">영상 빼기</button></div>`;
 }
 async function clipPick(input) {
   const f = input.files?.[0], mid = $('clipBox')?.dataset.mid; input.value = ''; if (!f || !mid) return;
@@ -3182,30 +3187,32 @@ async function clipPick(input) {
 // 고르자마자 첫 장면이 보이게: 소리 없이 잠깐 재생했다 멈추고, 재생이 막히면 살짝 옮겨 장면을 그리게 한다
 function clipFirst() {
   const v = $('clipV'); if (!v || !clip) return;
-  const show = () => { if (!clip || v.ontimeupdate) return; v.pause(); v.currentTime = Math.max(.01, CLIP.range(clip.start, clip.dur)[0]); };
+  const show = () => { if (!clip || v.ontimeupdate) return; v.pause(); v.currentTime = Math.max(.01, clipRange()[0]); };
   v.play().then(show, show);
 }
 function clipPlay() {
-  const v = $('clipV'); if (!v || !clip) return; const [a, z] = CLIP.range(clip.start, clip.dur);
+  const v = $('clipV'); if (!v || !clip) return; const [a, z] = clipRange();
   v.ontimeupdate = () => { if (v.currentTime >= z) { v.pause(); v.ontimeupdate = null; } };
   v.currentTime = a; v.play().catch(() => { });
 }
-const CLIP_ERR = { BROWSER: '이 브라우저에서는 영상을 줄일 수 없어요', READ: '영상을 읽지 못했어요. 다른 영상으로 해 주세요', HIDDEN: '화면이 꺼지거나 다른 앱으로 넘어가 멈췄어요. 화면을 켜 둔 채 다시 저장해 주세요', BIG: '영상이 너무 커요. 더 짧은 영상으로 해 주세요', PLAY: '이 화면에서는 영상을 처리할 수 없어요. 크롬이나 삼성 인터넷에서 매치업을 열어 다시 해 주세요', NO_SQL: '영상 저장소가 아직 준비 전이에요. supabase-clip.sql을 한 번 실행해 주세요', NET: '영상을 올리지 못했어요. 인터넷 연결을 확인하고 다시 저장해 주세요' };
+const CLIP_ERR = { BROWSER: '이 브라우저에서는 영상을 줄일 수 없어요', READ: '영상을 읽지 못했어요. 다른 영상으로 해 주세요', HIDDEN: '화면이 꺼지거나 다른 앱으로 넘어가 멈췄어요. 화면을 켜 둔 채 다시 저장해 주세요', BIG: '영상이 너무 커요. 더 짧은 영상으로 해 주세요', PLAY: '이 화면에서는 영상을 처리할 수 없어요. 크롬이나 삼성 인터넷에서 매치업을 열어 다시 해 주세요', NO_SQL: '영상 저장소가 아직 준비 전이에요. supabase-clip.sql을 한 번 실행해 주세요', NET: '영상을 올리지 못했어요. 인터넷 연결을 확인하고 "다시 올리기"를 눌러 주세요' };
 async function clipSave(mid, t, v, day = TODAY) {
   if (clipBusy || !clip) return;
   const ep = EP.take(), who = user?.id, up = TODAY, c0 = clip, btn = $('nSave'); clipBusy = true; if (btn) btn.disabled = true; clipFill();
-  const say = x => { const el = $('clipMsg'); if (el) el.textContent = x; };
+  const say = (x, n) => { const el = $('clipMsg'), b = $('clipP'); if (el && el.textContent !== x) el.textContent = x; if (b && n !== undefined) b.value = n; }, C = window.APP_CONFIG || {};
   let c = null, code = '';
   try {
-    const blob = await CLIP.render(c0.file, c0.start, p => say(`영상을 줄이는 중이에요 ${Math.round(p * 100)}% · 화면을 켜 두세요`));
+    const key = clipKey();
+    if (!c0.blob || c0.made !== key) { clipUndo(c0); const blob = await CLIP.render(c0.file, c0.start, CLIP.secOf(S), (p, more) => { const n = Math.round(p * 100); say(`1/2 영상을 ${more ? '한 번 더 ' : ''}줄이는 중이에요 ${n}% · 화면을 켜 두세요`, n); }); c0.blob = blob; c0.made = key; c0.job = {}; }
     if (!EP.ok(ep)) return;
-    say('영상을 올리는 중이에요…'); c = await CLIP.upload(sb, who, blob, up);   // 보관 기간은 올린 날부터
-  } catch (e) { code = e.code && CLIP_ERR[e.code] ? e.code : 'NET'; }
+    const upP = p => { const n = Math.round(p * 100); say(`2/2 영상을 올리는 중이에요 ${n}% · 앱을 닫지 마세요`, n); }; c0.fail = false; upP((c0.job.off || 0) / c0.blob.size);
+    c = await CLIP.upload(sb, who, c0.blob, up, { base: C.SUPABASE_URL, key: C.SUPABASE_KEY, job: c0.job, onProgress: upP, onWait: n => say(`인터넷이 끊겨 다시 시도하고 있어요 (${n}/3) · 앱을 닫지 마세요`), alive: () => EP.ok(ep) });   // 보관 기간은 올린 날부터
+  } catch (e) { code = e.code && CLIP_ERR[e.code] ? e.code : 'NET'; c0.fail = !!c0.blob; }
   finally { clipBusy = false; if (!EP.ok(ep)) clipReset(); if (btn) btn.disabled = false; }
   if (!EP.ok(ep)) return;                          // 그사이 계정이 바뀜: 이 계정에는 남기지 않는다
   if (!c) { clipFill(); return toast(CLIP_ERR[code]); }
-  const m = mem(mid); if (!m) { CLIP.remove(sb, c.p).catch(() => { }); clipReset(); return toast('그사이 회원이 삭제돼 영상을 저장하지 않았어요'); }
-  noteAdd(m, { d: day, t, v, c }); clipReset(); save();
+  const m = mem(mid); if (!m) { clipReset(); return toast('그사이 회원이 삭제돼 영상을 저장하지 않았어요'); }
+  c0.job = null; noteAdd(m, { d: day, t, v, c }); clipReset(); save();
   if (memId === mid && $('sheet').classList.contains('open') && $('clipBox')) openMember(mid);
   toast('노트와 영상을 저장했어요');
 }
@@ -3511,7 +3518,7 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-clip
 document.addEventListener('change', e => { if (e.target.id === 'clipCam' || e.target.id === 'clipAlb') clipPick(e.target); });
 document.addEventListener('input', e => {
   if (e.target.id !== 'clipS' || !clip) return; clip.start = +e.target.value;
-  const [a, z] = CLIP.range(clip.start, clip.dur), v = $('clipV'); $('clipR').textContent = `${clipMin(a)} ~ ${clipMin(z)}`; if (v) { v.pause(); v.currentTime = a; }
+  const [a, z] = clipRange(), v = $('clipV'); if (clip.blob && clip.made !== clipKey()) { clipUndo(clip); $('clipNo')?.remove(); } $('clipR').textContent = `${clipMin(a)} ~ ${clipMin(z)}`; if (v) { v.pause(); v.currentTime = a; }
 });
 
 // ---------- 회원 가입 정보 ----------
@@ -3560,6 +3567,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.name === 'clSec') { if (t.value === '60') S.clipSec = 60; else delete S.clipSec; save(); render(); toast(`레슨 영상을 ${CLIP.secOf(S)}초까지 올릴 수 있어요`); }
   if (t.id === 'akMv') { if (t.checked) delete S.askOff; else S.askOff = true; save(); render(); toast(t.checked ? '반원 화면에 상담 버튼을 보여요' : '반원 화면에서 상담 버튼을 숨겼어요'); }
   if (t.id === 'rnMv') { if (t.checked) S.rnMv = true; else delete S.rnMv; save(); render(); toast(t.checked ? '회원 화면에서 재등록 의사를 물어봐요' : '회원 화면에서 묻지 않아요'); }
   if (t.id === 'qOn') { S.qcfg = { ...(S.qcfg || {}), on: t.checked }; save(); render(); toast(t.checked ? '오늘 화면에 매너 한 줄을 보여요' : '매너 한 줄을 껐어요'); }

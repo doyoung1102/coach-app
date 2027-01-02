@@ -470,6 +470,10 @@ export function merge(base, mine, theirs, opts = {}) {
       if (isEnd(x)) {                                // 종료한 회원은 앞날 레슨이 없으니 묻지 않고, 마지막으로 이어갔던 쪽의 시간으로 둔다
         const at = S => Math.max(0, ...S.hist.filter(e => e.ev === 'back' && e.mid === id).map(e => +e.t || 0)), X = at(M) > at(T) ? M : T;
         for (let i = slots.length - 1; i >= 0; i--) if (slots[i].mid === id) slots.splice(i, 1); slots.push(...X.slots.filter(s => s.mid === id).map(clone));
+        // 빼낸 고정 시간으로 다른 쪽이 새로 만들어 둔 예정 레슨도 뺀다 (종료한 회원에게 고정 시간 없는 예정이 남지 않게)
+        // 이미 지난 날짜의 처리 안 한 레슨은 실제로 한 것일 수 있어 남긴다 (날짜는 마지막으로 저장한 때)
+        const now = new Date(Math.max(+M.savedAt || 0, +T.savedAt || 0)), day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+        const kept = new Set(slots.map(s => s.id)); for (let i = lessons.length - 1; i >= 0; i--) { const l = lessons[i]; if (l.mid === id && isPlan(l) && l.slotId && l.date > day && !kept.has(l.slotId) && !bL.has(l.id)) lessons.splice(i, 1); }
       } else { addConf('m:' + id, 'edit'); conf.get('m:' + id).end = true; } } }
 
   // 양쪽에서 같은 회원(반)의 고정 시간을 서로 다르게 바꿨으면 묻는다: 같은 옛 시간을 둘 다 지우고 각각 새로 넣었거나, 같은 요일에 각각 새로 넣었을 때
